@@ -256,21 +256,55 @@
     }
     .more-btn svg { width: 18px; height: 18px; color: var(--gold); }
 
-    /* ===== CONTEXTUAL PLOT PILL ===== */
+    .reclaim-drawer {
+      pointer-events: auto; width: 100%; padding: 8px 10px; border-radius: 18px;
+      background: var(--glass-strong); border: 1px solid rgba(242, 224, 176, 0.30);
+      display: flex; flex-direction: column; gap: 7px;
+      box-shadow: inset 0 1px 1px rgba(255,248,224,0.14), 0 8px 22px rgba(0,0,0,0.34);
+    }
+    .rc-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--sub); padding: 0 2px; }
+    .rc-head strong { color: var(--gold); font-weight: 600; }
+    .rc-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .rc-btn {
+      padding: 7px 6px; border-radius: 12px;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: center; gap: 5px;
+      font-size: 11.5px; color: var(--sub); transition: all 0.16s ease;
+    }
+    .rc-btn svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--gold); }
+    .rc-btn.active {
+      color: #fff; font-weight: 600;
+      border-color: var(--gold-ring);
+      background: radial-gradient(circle at 50% 20%, rgba(244, 222, 166, 0.24), rgba(114, 134, 78, 0.30));
+      box-shadow: inset 0 1px 6px rgba(255, 240, 194, 0.20);
+    }
+
+    /* ===== CONTEXTUAL PLOT PILL (Filigree Manor Edition) ===== */
     .ctx-pill {
-      position: absolute; z-index: 26; transform: translate(-50%, -108%);
+      position: absolute; z-index: 26; transform: translate(-50%, -112%);
       display: flex; flex-direction: column; align-items: center; gap: 5px; pointer-events: auto;
     }
     .ctx-title {
-      padding: 3px 10px; border-radius: 999px; background: var(--glass-strong);
-      border: 1px solid var(--hairline); font-size: 11px; color: var(--gold); white-space: nowrap;
+      padding: 4px 11px; border-radius: 999px; background: rgba(24, 26, 20, 0.92);
+      border: 1px solid rgba(242, 224, 176, 0.36); font-size: 11px; color: var(--gold); white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 6px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.34);
     }
-    .ctx-btns { display: flex; gap: 5px; padding: 5px; border-radius: 14px; background: var(--glass-strong); }
+    .ctx-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .ctx-btns {
+      display: flex; gap: 5px; padding: 5px; border-radius: 15px;
+      background: rgba(24, 26, 20, 0.92); border: 1px solid rgba(242, 224, 176, 0.30);
+      box-shadow: 0 8px 22px rgba(0,0,0,0.40);
+    }
     .ctx-b {
       padding: 6px 11px; border-radius: 10px; font-size: 11.5px;
-      background: rgba(255,255,255,0.09); color: var(--text); white-space: nowrap;
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.06);
+      color: var(--text); white-space: nowrap;
     }
-    .ctx-b.pri { background: #6b9150; color: #fff; font-weight: 600; }
+    .ctx-b.pri {
+      background: linear-gradient(180deg, #7da35d, #5f8344);
+      border-color: rgba(224, 246, 188, 0.52); color: #fff; font-weight: 600;
+    }
 
     /* ===== PLANT DETAIL HALF-SHEET ===== */
     .sheet {
@@ -322,10 +356,10 @@
     .pbtn { padding: 7px 12px; border-radius: 10px; background: #6b9150; color: #fff; font-size: 11.5px; font-weight: 600; }
     .sbtn { padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,0.09); font-size: 11.5px; }
 
-    .mm-box { position: relative; width: 100%; aspect-ratio: 1200 / 1140; border-radius: 14px; overflow: hidden; border: 1px solid var(--gold-ring); cursor: pointer; }
+    .mm-box { position: relative; width: 100%; aspect-ratio: 2400 / 2336; border-radius: 14px; overflow: hidden; border: 1px solid var(--gold-ring); cursor: pointer; }
     .mm-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .mm-vp { position: absolute; border: 2px solid #fae2a0; background: rgba(250,226,160,0.12); border-radius: 4px; pointer-events: none; }
-    .mm-pin { position: absolute; transform: translate(-50%,-50%); padding: 2px 7px; border-radius: 999px; font-size: 9.5px; font-weight: 600; background: rgba(22,26,19,0.9); border: 1px solid rgba(176,220,144,0.75); color: #f6f1e4; white-space: nowrap; }
+    .mm-pin { position: absolute; transform: translate(-50%,-50%); padding: 1.5px 6px; border-radius: 999px; font-size: 8.8px; font-weight: 600; background: rgba(20,24,17,0.92); border: 1px solid rgba(176,220,144,0.8); color: #f6f1e4; white-space: nowrap; box-shadow: 0 2px 7px rgba(0,0,0,0.48); }
     .mm-pin.lock { border-color: var(--gold-ring); color: var(--gold); }
 
     .photo-bar {

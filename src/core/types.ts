@@ -160,6 +160,8 @@ export interface ZoneDef {
   sub: string;
   desc: string;
   center: [number, number];
+  /** Optional separated pin coordinate on the panoramic mini-map so clustered courtyard zones never overlap */
+  pin?: [number, number];
   lvl: number;
   coins: number;
   wood: number;
@@ -246,9 +248,12 @@ export interface GameStateV5 {
   stats: Record<string, number>;
 }
 
+export type ReclaimSubMode = 'reclaim' | 'clear_only' | 'restore_grass';
+
 export type FxEvent =
   | { kind: 'clear'; plotId: string; u: number; v: number }
   | { kind: 'till'; plotId: string; u: number; v: number }
+  | { kind: 'restore_grass'; plotId: string; u: number; v: number }
   | { kind: 'sow'; plotId: string; u: number; v: number; speciesId: string }
   | { kind: 'sprout'; plotId: string; u: number; v: number; speciesId: string }
   | { kind: 'water'; plotId: string; u: number; v: number }

@@ -272,9 +272,37 @@ export function tillPlot(state: GameStateV5, plotId: string): ActionResult {
   levelUps.push(...addExp(state, 8, fx));
   return {
     ok: true,
-    message: '开垦翻土完成，现在可以播种了',
+    message: '开垦筑畦完成，现在可以播种了',
     fx,
     levelUps,
+  };
+}
+
+/** Restore an empty reclaimed meadow plot (`!preTilled`) back to natural sunlit meadow grass */
+export function restoreMeadowPlot(state: GameStateV5, plotId: string): ActionResult {
+  const p = state.plots[plotId];
+  if (!p || !isZoneUnlocked(state, p.zoneId)) {
+    return { ok: false, message: '该区域尚未开放', fx: [] };
+  }
+  if (p.preTilled) {
+    return { ok: false, message: '庄园原生木框主花床无需还原草坪', fx: [] };
+  }
+  if (p.speciesId) {
+    return { ok: false, message: '请先采收或移栽该处花卉', fx: [] };
+  }
+  if (p.built) {
+    return { ok: false, message: '请先拆除地块上的设施', fx: [] };
+  }
+  if (p.soilState === 'wilderness') {
+    return { ok: false, message: '该处已是自然草坪', fx: [] };
+  }
+  p.soilState = 'wilderness';
+  p.moisture = 48;
+  p.logs = [];
+  return {
+    ok: true,
+    message: '已还原为自然草坪',
+    fx: [{ kind: 'restore_grass', plotId: p.id, u: p.u, v: p.v }],
   };
 }
 

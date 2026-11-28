@@ -95,27 +95,67 @@ def main():
             assert len(assets) >= 39, f"Expected >=39 CG assets, got {len(assets)}"
             assert len(broken) == 0, f"Broken CG assets detected: {broken}"
 
-            # Capture post-upgrade browse homestead screenshot
-            page.screenshot(path=f"{ART_DIR}/after_browse_homestead.png")
+            # Capture post-upgrade browse homestead screenshot + verify generous 4-way pan bounds & lazy chunk loading!
+            cam_info = page.evaluate(
+                """() => {
+                const gc = window.__cine.getCam();
+                const { mw, mh } = gc.dims;
+                const { minU, maxU, minV, maxV } = gc.bounds;
+                return {
+                    panSpanXPx: Math.round((maxU - minU) * mw),
+                    panSpanYPx: Math.round((maxV - minV) * mh),
+                    initialStreamer: window.__cine.streamerStats(),
+                };
+            }"""
+            )
+            assert cam_info["panSpanXPx"] >= 1200, f"Horizontal pan span too small: {cam_info}"
+            assert cam_info["panSpanYPx"] >= 800, f"Vertical pan span too small: {cam_info}"
+            page.screenshot(path=f"{ART_DIR}/v12_pan_center.png")
 
-            # 2. Core Loop: Wilderness Reclamation -> 7-Stage Showcase -> Care -> Harvest -> Sell -> Buy -> Expand
+            # Tour North (river & mountains) and South (wooden bridge & brook) to verify on-demand tile streaming
+            page.evaluate("() => window.__cine.setCam(0.50, 0.24, 0.22)")
+            page.wait_for_timeout(550)
+            page.screenshot(path=f"{ART_DIR}/v12_pan_north_river.png")
+
+            page.evaluate("() => window.__cine.setCam(0.46, 0.77, 0.26)")
+            page.wait_for_timeout(550)
+            page.screenshot(path=f"{ART_DIR}/v12_pan_south_bridge.png")
+
+            # Return to center courtyard
+            page.evaluate("() => window.__cine.setCam(0.499, 0.503, 0.28)")
+            page.wait_for_timeout(350)
+
+            # 2. Core Loop: Contiguous Meadow Reclamation + Staked Cleared + Restore Grass + 7-Stage Showcase
             loop_report = page.evaluate(
                 """() => {
                 const c = window.__cine;
                 const s = c.getState();
 
-                // Verify wilderness start
                 const initCoins = s.res.coins;
                 const initUnlocked = [...s.unlocked];
 
-                // Reclaim 6 wilderness plots in south meadow & main center
-                const toReclaim = ['meadow_south_0_0', 'meadow_south_0_1', 'meadow_south_0_2', 'bed_center_0_0', 'bed_center_0_1', 'bed_center_0_2', 'bed_center_0_3', 'bed_center_0_4', 'bed_center_0_5', 'bed_center_1_0'];
+                // Test reclaim + restoreMeadowPlot round-trip on meadow_brook_sw_0_0
+                const rt1 = c.tillPlot('meadow_brook_sw_0_0');
+                if (!rt1.ok) throw new Error('till brook failed');
+                const rt2 = c.restoreMeadowPlot('meadow_brook_sw_0_0');
+                if (!rt2.ok || s.plots['meadow_brook_sw_0_0'].soilState !== 'wilderness') {
+                    throw new Error('restoreMeadowPlot failed');
+                }
+
+                // Reclaim a contiguous L/block of meadow plots into a merged cedar-framed flowerbed!
+                const toReclaim = [
+                    'meadow_south_0_0', 'meadow_south_0_1', 'meadow_south_0_2',
+                    'meadow_south_1_0', 'meadow_south_1_1',
+                ];
                 for (const id of toReclaim) {
                     const r = c.tillPlot(id);
                     if (!r.ok) throw new Error('till failed: ' + id + ' ' + r.message);
                 }
+                // Stake & level 2 adjacent cleared plots right beside the cedar bed
+                c.clearWilderness('meadow_south_0_3');
+                c.clearWilderness('meadow_south_0_4');
 
-                // Give a small batch of seeds & showcase all 7 stages visibly across the central bed!
+                // Showcase all 7 stages visibly across the central bed!
                 c.buySeed('cosmos', 5);
                 c.buySeed('tulip', 3);
                 const stageSetup = [
@@ -140,8 +180,30 @@ def main():
                 return { initCoins, initUnlocked, stats: c.stats() };
             }"""
             )
-            page.wait_for_timeout(450)
-            page.screenshot(path=f"{ART_DIR}/v11_7stages_garden.png")
+            page.wait_for_timeout(350)
+
+            # Capture Reclamation Sub-Drawer UI + Contiguous Cedar Flowerbeds + Staked Cleared Plots!
+            print("[E2E] Capturing contiguous reclamation beds & UI...", flush=True)
+            page.evaluate("() => { window.__cine.setCam(0.55, 0.54, 0.42); window.__cine.setTool('clear_till'); }")
+            page.wait_for_timeout(350)
+            reclaim_btns = page.evaluate("() => document.querySelectorAll('.reclaim-drawer .rc-btn').length")
+            assert reclaim_btns == 3, f"Expected 3 reclaim sub-mode buttons, got {reclaim_btns}"
+            page.screenshot(path=f"{ART_DIR}/v12_reclaim_beds_and_ui.png")
+            page.evaluate("() => document.querySelector('#b-exittool')?.click()")
+            page.wait_for_timeout(200)
+
+            # Capture Contextual Plot Pill on meadow plot
+            page.evaluate("() => window.__cine.selectPlot('meadow_south_0_3')")
+            page.wait_for_timeout(200)
+            page.screenshot(path=f"{ART_DIR}/v12_ctx_pill.png")
+            page.evaluate("() => window.__cine.selectPlot('')")
+
+            # Capture Panoramic Mini-Map Modal
+            page.evaluate("() => window.__cine.openModal('map')")
+            page.wait_for_timeout(350)
+            page.screenshot(path=f"{ART_DIR}/v12_panoramic_map.png")
+            page.evaluate("() => window.__cine.closeModal()")
+            page.wait_for_timeout(200)
 
             # 3. Verify Plant Detail Half-Sheet with 4-Dim Soil Ecology UI
             print("[E2E] Opening plant detail sheet...", flush=True)
@@ -150,17 +212,15 @@ def main():
             sheet_text = page.locator("#sheet").inner_text()
             for kw in ["土壤湿度", "土壤肥沃度", "土壤酸碱度", "地块光照"]:
                 assert kw in sheet_text, f"Missing 4-dim soil readout '{kw}' in sheet!"
-            page.screenshot(path=f"{ART_DIR}/v11_soil_sheet.png")
             page.evaluate("() => document.querySelector('#sheet [data-sa=\"close\"]')?.click()")
             page.wait_for_timeout(200)
 
-            # 4. Verify Planting Mode Replacement Bar (7 tools) & Box-Select UI
+            # 4. Verify Planting Mode Replacement Bar (7 tools)
             print("[E2E] Testing planting mode bar...", flush=True)
             page.evaluate("() => document.querySelector('[data-dk=\"plant\"]')?.click()")
             page.wait_for_timeout(250)
             tool_count = page.evaluate("() => document.querySelectorAll('#hud-bottom .mt-btn').length")
             assert tool_count == 7, f"Expected 7 planting tools in mode bar, got {tool_count}"
-            page.screenshot(path=f"{ART_DIR}/v11_planting_mode.png")
             page.evaluate("() => document.querySelector('#b-exittool')?.click()")
             page.wait_for_timeout(200)
             print("[E2E] Running harvest -> sell -> expand -> reload persistence...", flush=True)

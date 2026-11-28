@@ -29,7 +29,7 @@ function buildAllBasePlots(preTillMainCenter: boolean): Record<string, PlotCell>
       for (let r = 0; r < q.rows; r++) {
         for (let c = 0; c < q.cols; c++) {
           // Leave the meadow cells directly under the painted wooden wheelbarrow untouched
-          if (q.id === 'meadow_south' && (r === 1 || r === 2) && c === 2) continue;
+          if (q.id === 'meadow_south' && (r === 1 || r === 2) && (c === 2 || c === 3)) continue;
           const id = `${q.id}_${r}_${c}`;
           const center = bilerp(q.quad, (c + 0.5) / q.cols, (r + 0.5) / q.rows);
           const corners: [number, number][] = [
@@ -39,20 +39,9 @@ function buildAllBasePlots(preTillMainCenter: boolean): Record<string, PlotCell>
             bilerp(q.quad, c / q.cols, (r + 1) / q.rows),
           ];
 
-          // In new-game homestead mode, give 4 starter tilled beds in the center and keep surrounding beds/meadows ready to reclaim!
-          const isStarterPlot =
-            preTillMainCenter &&
-            q.id === 'bed_center' &&
-            r === 2 &&
-            c >= 1 &&
-            c <= 4;
-          const defaultSoil: SoilState = preTillMainCenter
-            ? isStarterPlot
-              ? 'tilled'
-              : 'wilderness'
-            : q.preTilled
-              ? 'tilled'
-              : 'wilderness';
+          // Native CG wooden flowerbeds (preTilled) are clean plowed loam; surrounding grass meadows start as wilderness to reclaim!
+          void preTillMainCenter;
+          const defaultSoil: SoilState = q.preTilled ? 'tilled' : 'wilderness';
 
           // Subtle natural soil diversity across zones (e.g. cherry shade slightly acidic, main beds neutral)
           const basePh =
@@ -319,7 +308,10 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
       migratedPlots[id] = template;
       continue;
     }
-    const { soilState, plantStage } = inferStageFromLegacy(old);
+    const inferred = inferStageFromLegacy(old);
+    const soilState: SoilState =
+      template.preTilled && old.built !== 'path_cobble' ? 'tilled' : inferred.soilState;
+    const plantStage = inferred.plantStage;
     const zone = getZoneDef(template.zoneId);
     const hasPlant = Boolean(old.speciesId);
 

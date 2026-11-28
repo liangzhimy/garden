@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ZONES } from '../../src/core/catalog';
 import { createNewHomesteadState } from '../../src/core/saveManager';
 import {
   adjustSoilPh,
@@ -12,6 +13,7 @@ import {
   harvestPlot,
   pollinatePlot,
   prunePlot,
+  restoreMeadowPlot,
   sowPlot,
   tickSimulation,
   tillPlot,
@@ -19,9 +21,16 @@ import {
   waterPlot,
 } from '../../src/core/simulation';
 
-describe('V1.1 Headless Soil, 7-Stage Lifecycle, Transplant, Batch & Time Simulation', () => {
-  it('enforces strict wilderness -> clear -> till -> sow flow (sow never skips wilderness)', () => {
+describe('V1.1 & V1.2 Headless Soil, Reclamation, 7-Stage Lifecycle, Transplant, Batch & Time Simulation', () => {
+  it('enforces strict wilderness -> clear -> till -> sow flow and supports meadow restoration', () => {
     const s = createNewHomesteadState(1000);
+    expect(ZONES.length).toBe(9);
+    expect(Object.keys(s.plots).length).toBe(216);
+
+    // Pre-tilled native wooden flowerbeds always start clean and cannot be reverted to meadow
+    expect(s.plots['bed_center_2_4'].soilState).toBe('tilled');
+    expect(restoreMeadowPlot(s, 'bed_center_2_4').ok).toBe(false);
+
     const pid = 'meadow_south_0_0';
     expect(s.plots[pid].soilState).toBe('wilderness');
 
@@ -38,15 +47,22 @@ describe('V1.1 Headless Soil, 7-Stage Lifecycle, Transplant, Batch & Time Simula
     // Sow still refuses cleared-but-untilled soil
     expect(sowPlot(s, pid, 'cosmos').ok).toBe(false);
 
-    // Till -> tilled -> sow succeeds and enters `seed` stage
+    // Till -> tilled -> can restore to meadow when empty, or sow when tilled
     expect(tillPlot(s, pid).ok).toBe(true);
     expect(s.plots[pid].soilState).toBe('tilled');
+    expect(restoreMeadowPlot(s, pid).ok).toBe(true);
+    expect(s.plots[pid].soilState).toBe('wilderness');
+
+    // Re-reclaim and sow -> planted plot cannot be reverted to meadow while growing
+    expect(clearWilderness(s, pid).ok).toBe(true);
+    expect(tillPlot(s, pid).ok).toBe(true);
 
     const seedsBefore = s.seeds.cosmos;
     const sowRes = sowPlot(s, pid, 'cosmos');
     expect(sowRes.ok).toBe(true);
     expect(s.seeds.cosmos).toBe(seedsBefore - 1);
     expect(s.plots[pid].plantStage).toBe('seed');
+    expect(restoreMeadowPlot(s, pid).ok).toBe(false);
   });
 
   it('tracks independent 4-dimensional soil metrics (moisture, fertility, pH, sunlight) and impacts growth rate', () => {

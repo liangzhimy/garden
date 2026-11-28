@@ -1,10 +1,23 @@
-// 《花屿手记 · Flora Atelier》 V1.1 Film-Grade Layered 2.5D Cinematic CG App Shell
-// Headless gameplay simulation, economy, persistence & multi-touch gesture FSM live in src/core/
+// 《花屿手记 · Flora Atelier》 V1.2 Panoramic 2.5D Cinematic CG App Shell
+// Features:
+// - 4x Area Seamless Panoramic World (2400x2336) with LOD0 + 4x4 Progressive ImageBitmap Tile Streaming
+// - Inertial Momentum Camera Panning + Soft Elastic Bounds across all 4 directions
+// - Contiguous Auto-Merging Cedar-Framed Garden Bed & Staked Cleared Turf Renderer
+// - Headless Gameplay Simulation, Economy, v5 Persistence & Zero-Conflict Multi-Touch GestureFSM
 
 import { GardenAudio } from './cine25d/audio';
 import {
+  drawContiguousClearedPlot,
+  drawContiguousCobblePath,
+  drawContiguousTilledBed,
+  drawPlotCornerBrackets,
+  type ScreenPt,
+} from './cine25d/bedRenderer';
+import { WorldChunkStreamer } from './cine25d/worldStreamer';
+import {
   ASSET_KEYS,
   BUILD_CATALOG,
+  coreUv,
   hash2,
   makeHybridSpecies,
   MAP_ASPECT,
@@ -38,8 +51,8 @@ import {
   SaveScheduler,
 } from './core/saveManager';
 import {
-  advanceNextDay,
   adjustSoilPh,
+  advanceNextDay,
   allSpecies,
   applyOfflineProgress,
   buildOnPlot,
@@ -56,6 +69,7 @@ import {
   nextExpForLevel,
   pollinatePlot,
   prunePlot,
+  restoreMeadowPlot,
   sowPlot,
   tickSimulation,
   tillPlot,
@@ -69,6 +83,7 @@ import type {
   FxEvent,
   GameStateV5,
   PlotCell,
+  ReclaimSubMode,
   SpeciesDef,
 } from './core/types';
 
@@ -83,14 +98,16 @@ const ASSETS: Record<string, string> =
   window.__CINE_ASSETS__ ||
   Object.fromEntries(ASSET_KEYS.map((k) => [k, `/assets/cine25d/${k}.webp`]));
 
-// Preload all pre-rendered CG WebP assets (including 7-stage botanical sprites)
+// Preload botanical, prop & UI sprites; panoramic terrain streams via WorldChunkStreamer!
 const IMGS: Record<string, HTMLImageElement> = {};
 for (const [k, src] of Object.entries(ASSETS)) {
   const im = new Image();
+  im.decoding = 'async';
   im.src = src;
   IMGS[k] = im;
 }
 
+const worldStreamer = new WorldChunkStreamer('/assets/cine25d/world');
 const audio = new GardenAudio();
 
 // ===== Load Persistent State + Bounded Offline Catch-Up =====
@@ -120,6 +137,7 @@ const flushSave = () => saveScheduler.flushNow();
 const V = {
   mainTab: 'plant' as 'plant' | 'build' | 'breed' | 'florist',
   tool: null as ActiveTool,
+  reclaimMode: 'reclaim' as ReclaimSubMode,
   seedId: 'cosmos',
   buildId: 'bed_stone' as BuiltKind,
   buildRot: 0,
@@ -139,14 +157,52 @@ const V = {
   bqDraft: [] as string[],
 };
 
-// Camera framing locked 1:1 to baseline 2.5D estate composition
-const cam = { u: 0.50, v: 0.49, zoom: 0.0, tu: 0.50, tv: 0.49, tzoom: 0.0 };
+// Default camera frames the beloved central cottage & flowerbeds at zoom=0.28,
+// while providing ~700px horizontal & ~450px vertical silky panning in ALL 4 directions!
+const [INIT_U, INIT_V] = coreUv(0.50, 0.49);
+const cam = {
+  u: INIT_U,
+  v: INIT_V,
+  zoom: 0.28,
+  tu: INIT_U,
+  tv: INIT_V,
+  tzoom: 0.28,
+  vu: 0,
+  vv: 0,
+  dragging: false,
+};
+
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const boxMarqueeEl = document.getElementById('box-marquee') as HTMLDivElement;
 const ctx = canvas.getContext('2d')!;
 let W = 390;
 let H = 844;
 let dpr = 1;
+
+function getMapDims(zoomVal = cam.zoom) {
+  // Even at panoramic zoom=0.0, world is >=1.42x viewport height so all 4 directions pan generously!
+  const baseW = Math.max(W * 1.48, H * MAP_ASPECT * 1.42);
+  const scale = 1 + zoomVal * 1.65;
+  const mw = baseW * scale;
+  const mh = mw / MAP_ASPECT;
+  return { mw, mh };
+}
+
+function getCamBounds(zoomVal = cam.tzoom) {
+  const { mw, mh } = getMapDims(zoomVal);
+  const hu = Math.min(0.48, W / (2 * mw));
+  const hv = Math.min(0.48, H / (2 * mh));
+  return { minU: hu, maxU: 1 - hu, minV: hv, maxV: 1 - hv };
+}
+
+function clampCam(allowOverscroll = false) {
+  cam.tzoom = Math.max(0, Math.min(1, cam.tzoom));
+  cam.zoom = Math.max(0, Math.min(1, cam.zoom));
+  const { minU, maxU, minV, maxV } = getCamBounds(cam.tzoom);
+  const slack = allowOverscroll ? 0.028 : 0;
+  cam.tu = Math.max(minU - slack, Math.min(maxU + slack, cam.tu));
+  cam.tv = Math.max(minV - slack, Math.min(maxV + slack, cam.tv));
+}
 
 function resize() {
   W = window.innerWidth;
@@ -155,29 +211,11 @@ function resize() {
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  clampCam();
+  clampCam(false);
 }
 window.addEventListener('resize', resize);
 
-function getMapDims() {
-  const minW = Math.max(W, H * MAP_ASPECT);
-  const scale = 1 + cam.zoom * 1.35;
-  const mw = minW * scale;
-  const mh = mw / MAP_ASPECT;
-  return { mw, mh };
-}
-function clampCam() {
-  cam.tzoom = Math.max(0, Math.min(1, cam.tzoom));
-  cam.zoom = Math.max(0, Math.min(1, cam.zoom));
-  const minW = Math.max(W, H * MAP_ASPECT);
-  const mw = minW * (1 + cam.tzoom * 1.35);
-  const mh = mw / MAP_ASPECT;
-  const hu = Math.min(0.49, W / (2 * mw));
-  const hv = Math.min(0.49, H / (2 * mh));
-  cam.tu = Math.max(hu, Math.min(1 - hu, cam.tu));
-  cam.tv = Math.max(hv, Math.min(1 - hv, cam.tv));
-}
-function uvToScreen(u: number, v: number) {
+function uvToScreen(u: number, v: number): ScreenPt {
   const { mw, mh } = getMapDims();
   return { x: W * 0.5 + (u - cam.u) * mw, y: H * 0.5 + (v - cam.v) * mh };
 }
@@ -232,15 +270,22 @@ const cherryPetals = Array.from({ length: 14 }, () => ({
   s: 2.0 + Math.random() * 1.8,
 }));
 const smokePuffs = Array.from({ length: 6 }, (_, i) => ({ phase: i / 6 }));
+
+const [bf1u, bf1v] = coreUv(0.44, 0.52);
+const [bf2u, bf2v] = coreUv(0.64, 0.58);
+const [bf3u, bf3v] = coreUv(0.30, 0.58);
 const butterflies = [
-  { u: 0.44, v: 0.52, tu: 0.58, tv: 0.54, pause: 0, wing: 0, c1: '#fff6da', c2: '#e7c16a', size: 6.4 },
-  { u: 0.64, v: 0.58, tu: 0.52, tv: 0.61, pause: 1.2, wing: 2.1, c1: '#ffd9e6', c2: '#e49bb4', size: 5.8 },
-  { u: 0.30, v: 0.58, tu: 0.40, tv: 0.55, pause: 0.6, wing: 4.0, c1: '#e4f0ff', c2: '#9abde6', size: 5.4 },
+  { u: bf1u, v: bf1v, tu: bf2u, tv: bf1v, pause: 0, wing: 0, c1: '#fff6da', c2: '#e7c16a', size: 6.4 },
+  { u: bf2u, v: bf2v, tu: bf1u, tv: bf2v, pause: 1.2, wing: 2.1, c1: '#ffd9e6', c2: '#e49bb4', size: 5.8 },
+  { u: bf3u, v: bf3v, tu: 0.42, tv: 0.78, pause: 0.6, wing: 4.0, c1: '#e4f0ff', c2: '#9abde6', size: 5.4 },
 ];
+const [hb1u, hb1v] = coreUv(0.56, 0.53);
+const [hb2u, hb2v] = coreUv(0.36, 0.56);
+const [hb3u, hb3v] = coreUv(0.68, 0.55);
 const honeybees = [
-  { cu: 0.56, cv: 0.53, ru: 0.036, rv: 0.020, spd: 2.2, ph: 0 },
-  { cu: 0.36, cv: 0.56, ru: 0.030, rv: 0.018, spd: 2.5, ph: 2.4 },
-  { cu: 0.68, cv: 0.55, ru: 0.032, rv: 0.016, spd: 2.0, ph: 4.5 },
+  { cu: hb1u, cv: hb1v, ru: 0.018, rv: 0.010, spd: 2.2, ph: 0 },
+  { cu: hb2u, cv: hb2v, ru: 0.015, rv: 0.009, spd: 2.5, ph: 2.4 },
+  { cu: hb3u, cv: hb3v, ru: 0.016, rv: 0.008, spd: 2.0, ph: 4.5 },
 ];
 
 const actionParts: ActionParticle[] = [];
@@ -248,43 +293,20 @@ const waterAnims = new Map<string, PlotAnim>();
 const stageAnims = new Map<string, PlotAnim>();
 const harvestFloats: HarvestFloat[] = [];
 
-// Offscreen caches for feathered soil patches & tree canopies
-const soilCache: Record<string, HTMLCanvasElement> = {};
-function getFeatheredSoil(key: 'tex_cleared' | 'tex_tilled' | 'tex_cobble'): HTMLCanvasElement | null {
-  if (soilCache[key]) return soilCache[key];
-  const img = IMGS[key];
-  if (!img || !img.complete || img.naturalWidth === 0) return null;
-  const c = document.createElement('canvas');
-  const sz = 160;
-  c.width = sz;
-  c.height = sz;
-  const g = c.getContext('2d')!;
-  g.drawImage(img, 0, 0, sz, sz);
-  g.globalCompositeOperation = 'destination-in';
-  const rad = g.createRadialGradient(sz * 0.5, sz * 0.5, sz * 0.14, sz * 0.5, sz * 0.5, sz * 0.49);
-  rad.addColorStop(0, 'rgba(0,0,0,1)');
-  rad.addColorStop(0.68, 'rgba(0,0,0,0.92)');
-  rad.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = rad;
-  g.fillRect(0, 0, sz, sz);
-  soilCache[key] = c;
-  return c;
-}
-
 const canopyCache: Record<string, HTMLCanvasElement> = {};
-function getCanopyPatch(id: string, u0: number, v0: number, u1: number, v1: number): HTMLCanvasElement | null {
+function getCanopyPatch(id: string, cu0: number, cv0: number, cu1: number, cv1: number): HTMLCanvasElement | null {
   if (canopyCache[id]) return canopyCache[id];
   const bg = IMGS.estate_base;
   if (!bg || !bg.complete || bg.naturalWidth === 0) return null;
   const sw = bg.naturalWidth;
   const sh = bg.naturalHeight;
-  const cw = Math.max(32, Math.round((u1 - u0) * sw));
-  const ch = Math.max(32, Math.round((v1 - v0) * sh));
+  const cw = Math.max(32, Math.round((cu1 - cu0) * sw));
+  const ch = Math.max(32, Math.round((cv1 - cv0) * sh));
   const c = document.createElement('canvas');
   c.width = cw;
   c.height = ch;
   const g = c.getContext('2d')!;
-  g.drawImage(bg, u0 * sw, v0 * sh, cw, ch, 0, 0, cw, ch);
+  g.drawImage(bg, cu0 * sw, cv0 * sh, cw, ch, 0, 0, cw, ch);
   g.globalCompositeOperation = 'destination-in';
   const rad = g.createRadialGradient(cw * 0.5, ch * 0.48, Math.min(cw, ch) * 0.12, cw * 0.5, ch * 0.48, Math.min(cw, ch) * 0.48);
   rad.addColorStop(0, 'rgba(0,0,0,0.92)');
@@ -309,30 +331,30 @@ function spawnBurst(
     const a = Math.random() * Math.PI * 2;
     const spd =
       kind === 'drop' || kind === 'seed'
-        ? 0.0012 + Math.random() * 0.0020
-        : 0.002 + Math.random() * 0.0045;
+        ? 0.00065 + Math.random() * 0.0010
+        : 0.0011 + Math.random() * 0.0022;
     actionParts.push({
-      u: u + (Math.random() - 0.5) * (kind === 'seed' ? 0.016 : 0.018),
+      u: u + (Math.random() - 0.5) * 0.009,
       v:
         kind === 'drop'
-          ? v - 0.044 - Math.random() * 0.018
+          ? v - 0.022 - Math.random() * 0.009
           : kind === 'seed'
-            ? v - 0.036 - Math.random() * 0.016
-            : v - 0.006,
+            ? v - 0.018 - Math.random() * 0.008
+            : v - 0.003,
       vu: Math.cos(a) * spd * (kind === 'drop' || kind === 'seed' ? 0.35 : 1),
       vv:
         kind === 'drop'
-          ? 0.0036 + Math.random() * 0.0032
+          ? 0.0018 + Math.random() * 0.0016
           : kind === 'seed'
-            ? 0.0030 + Math.random() * 0.0024
+            ? 0.0015 + Math.random() * 0.0012
             : kind === 'petal'
-              ? -0.0032 - Math.random() * 0.0024
-              : -0.006 - Math.random() * 0.004,
-      g: kind === 'petal' ? 0.00009 : 0.00034,
+              ? -0.0016 - Math.random() * 0.0012
+              : -0.003 - Math.random() * 0.002,
+      g: kind === 'petal' ? 0.000045 : 0.00017,
       life: 0,
       max: kind === 'petal' ? 1.05 : kind === 'seed' ? 0.44 : 0.58 + Math.random() * 0.2,
       color,
-      r: kind === 'drop' ? 2.5 : kind === 'seed' ? 2.2 : 3.1,
+      r: kind === 'drop' ? 2.5 : kind === 'seed' ? 2.2 : 3.0,
       kind,
     });
   }
@@ -349,23 +371,29 @@ function toast(msg: string, err = false) {
   setTimeout(() => el.remove(), 2200);
 }
 
-/** Dispatch headless simulation FxEvents into visual particles, animations & natural Foley audio */
 function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?: number }) {
   const silent = opts?.silentAudio ?? false;
   let audioPlayed = false;
 
   for (const ev of fx) {
     if (ev.kind === 'clear') {
-      spawnBurst(ev.u, ev.v, '#748254', 7, 'dot');
-      spawnBurst(ev.u, ev.v, '#999488', 5, 'dot');
+      spawnBurst(ev.u, ev.v, '#7d8e5c', 7, 'dot');
+      spawnBurst(ev.u, ev.v, '#b8ab92', 5, 'dot');
       if (!silent && !audioPlayed) {
         audio.playClear();
         audioPlayed = true;
       }
     } else if (ev.kind === 'till') {
-      spawnBurst(ev.u, ev.v, '#634328', 11, 'dot');
+      spawnBurst(ev.u, ev.v, '#6b472b', 10, 'dot');
+      spawnBurst(ev.u, ev.v, '#9e734d', 4, 'dot');
       if (!silent && !audioPlayed) {
         audio.playTill();
+        audioPlayed = true;
+      }
+    } else if (ev.kind === 'restore_grass') {
+      spawnBurst(ev.u, ev.v, '#8ab464', 9, 'dot');
+      if (!silent && !audioPlayed) {
+        audio.playClear();
         audioPlayed = true;
       }
     } else if (ev.kind === 'sow') {
@@ -496,83 +524,49 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
 }
 
 // ===== FILM-GRADE 2.5D LAYERED COMPOSITING RENDERER =====
-function drawPoly(
-  cornersUv: [number, number][],
+function plotScreenCorners(p: PlotCell): [ScreenPt, ScreenPt, ScreenPt, ScreenPt] {
+  return [
+    uvToScreen(p.corners[0][0], p.corners[0][1]),
+    uvToScreen(p.corners[1][0], p.corners[1][1]),
+    uvToScreen(p.corners[2][0], p.corners[2][1]),
+    uvToScreen(p.corners[3][0], p.corners[3][1]),
+  ];
+}
+
+function drawScreenPoly(
+  pts: [ScreenPt, ScreenPt, ScreenPt, ScreenPt],
   fill: string | null,
   stroke: string | null,
   lw = 1.1,
-  dash: number[] | null = null,
 ) {
   ctx.beginPath();
-  cornersUv.forEach((pt, i) => {
-    const s = uvToScreen(pt[0], pt[1]);
-    if (i === 0) ctx.moveTo(s.x, s.y);
-    else ctx.lineTo(s.x, s.y);
-  });
+  ctx.moveTo(pts[0].x, pts[0].y);
+  ctx.lineTo(pts[1].x, pts[1].y);
+  ctx.lineTo(pts[2].x, pts[2].y);
+  ctx.lineTo(pts[3].x, pts[3].y);
   ctx.closePath();
   if (fill) {
     ctx.fillStyle = fill;
     ctx.fill();
   }
   if (stroke) {
-    if (dash) ctx.setLineDash(dash);
     ctx.strokeStyle = stroke;
     ctx.lineWidth = lw;
     ctx.stroke();
-    if (dash) ctx.setLineDash([]);
   }
 }
 
-function plotSpanPx(p: PlotCell): number {
-  const s0 = uvToScreen(p.corners[0][0], p.corners[0][1]);
-  const s1 = uvToScreen(p.corners[1][0], p.corners[1][1]);
-  const s2 = uvToScreen(p.corners[2][0], p.corners[2][1]);
-  const s3 = uvToScreen(p.corners[3][0], p.corners[3][1]);
-  const wTop = Math.hypot(s1.x - s0.x, s1.y - s0.y);
-  const wBot = Math.hypot(s2.x - s3.x, s2.y - s3.y);
-  const hAvg = (Math.hypot(s3.x - s0.x, s3.y - s0.y) + Math.hypot(s2.x - s1.x, s2.y - s1.y)) * 0.5;
-  return Math.max(24, (wTop + wBot) * 0.28 + hAvg * 0.44);
+function plotSpanFromCorners(pts: [ScreenPt, ScreenPt, ScreenPt, ScreenPt]): number {
+  const wTop = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  const wBot = Math.hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y);
+  const hAvg =
+    (Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y) +
+      Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y)) *
+    0.5;
+  return Math.max(20, (wTop + wBot) * 0.28 + hAvg * 0.44);
 }
 
-function drawOrganicGroundPatch(p: PlotCell, key: 'tex_cleared' | 'tex_tilled' | 'tex_cobble') {
-  const patch = getFeatheredSoil(key);
-  const c = uvToScreen(p.u, p.v);
-  const span = plotSpanPx(p);
-  if (c.x < -span || c.x > W + span || c.y < -span || c.y > H + span) return;
-  const w = span * 1.58;
-  const h = span * 1.28;
-  ctx.save();
-  ctx.globalAlpha = key === 'tex_cobble' ? 0.94 : 0.92;
-  if (patch) ctx.drawImage(patch, c.x - w * 0.5, c.y - h * 0.5, w, h);
-
-  // Ecological soil readability without noisy numbers: wet=deep rich brown, dry=soft pale warmth
-  if (key !== 'tex_cobble') {
-    if (p.moisture >= 72) {
-      const wetAlpha = Math.min(0.42, ((p.moisture - 66) / 34) * 0.42);
-      ctx.globalCompositeOperation = 'multiply';
-      const g = ctx.createRadialGradient(c.x, c.y, span * 0.1, c.x, c.y, span * 0.72);
-      g.addColorStop(0, `rgba(42, 26, 14, ${wetAlpha})`);
-      g.addColorStop(1, 'rgba(42, 26, 14, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(c.x, c.y, span * 0.72, span * 0.52, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (p.moisture <= 32) {
-      const dryAlpha = Math.min(0.24, ((36 - p.moisture) / 36) * 0.24);
-      ctx.globalCompositeOperation = 'screen';
-      const g = ctx.createRadialGradient(c.x, c.y, span * 0.08, c.x, c.y, span * 0.62);
-      g.addColorStop(0, `rgba(218, 198, 162, ${dryAlpha})`);
-      g.addColorStop(1, 'rgba(218, 198, 162, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(c.x, c.y, span * 0.62, span * 0.44, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-}
-
-// Pre-baked grounded AO + directional golden-hour cast shadow sprite (avoids 300+ gradient allocations/frame)
+// Pre-baked grounded AO + directional golden-hour cast shadow sprite
 let shadowSpriteCache: HTMLCanvasElement | null = null;
 function getShadowSprite(): HTMLCanvasElement {
   if (shadowSpriteCache) return shadowSpriteCache;
@@ -610,25 +604,20 @@ function drawBotanicalSprite(
   flipX: boolean,
   isProp = false,
   restTilt = 0,
-  _shadeVar = 1.0,
-  _hueShift = 0,
-  _satVar = 1.0,
   anchorRatio?: number,
 ) {
   const img = IMGS[imgKey];
   if (!img || !img.complete || img.naturalWidth === 0) return;
   const base = uvToScreen(u, v);
-  if (base.x < -160 || base.x > W + 160 || base.y < -160 || base.y > H + 160) return;
+  if (base.x < -140 || base.x > W + 140 || base.y < -140 || base.y > H + 140) return;
 
   const aspect = img.naturalWidth / img.naturalHeight;
   const h = span * sizeMult;
   const w = h * aspect;
 
-  // PASS 1: Pre-baked Grounded Root AO + Golden-Hour Cast Shadow
   const sh = getShadowSprite();
   ctx.drawImage(sh, base.x - w * 0.52, base.y - h * 0.24, w * 1.18, h * 0.56);
 
-  // PASS 2: Rooted Botanical Cluster with Organic Tilt, Flip & Breeze Shear (zero per-sprite ctx.filter flush!)
   ctx.save();
   ctx.translate(base.x, base.y + h * 0.11);
   if (restTilt !== 0) ctx.rotate(restTilt);
@@ -650,20 +639,23 @@ function drawBotanicalSprite(
   }
 }
 
-function drawSwayingCanopies(time: number, mw: number, mh: number) {
+function drawSwayingCanopies(time: number) {
   const canopies: [string, number, number, number, number, number][] = [
     ['cherry', 0.004, 0.004, 0.460, 0.205, 0.014],
     ['oak_r', 0.680, 0.004, 0.915, 0.140, 0.012],
   ];
-  for (const [id, u0, v0, u1, v1, amp] of canopies) {
-    const patch = getCanopyPatch(id, u0, v0, u1, v1);
+  for (const [id, cu0, cv0, cu1, cv1, amp] of canopies) {
+    const patch = getCanopyPatch(id, cu0, cv0, cu1, cv1);
     if (!patch) continue;
-    const p0 = uvToScreen(u0, v0);
-    const pw = (u1 - u0) * mw;
-    const ph = (v1 - v0) * mh;
+    const [w0u, w0v] = coreUv(cu0, cv0);
+    const [w1u, w1v] = coreUv(cu1, cv1);
+    const p0 = uvToScreen(w0u, w0v);
+    const p1 = uvToScreen(w1u, w1v);
+    const pw = p1.x - p0.x;
+    const ph = p1.y - p0.y;
     if (p0.x + pw < -20 || p0.x > W + 20 || p0.y + ph < -20 || p0.y > H + 20) continue;
-    const shear = Math.sin(time * 1.45 + u0 * 5.2) * amp * (0.75 + 0.25 * Math.sin(time * 0.48));
-    const bob = Math.cos(time * 1.2 + u0 * 4) * 0.7;
+    const shear = Math.sin(time * 1.45 + cu0 * 5.2) * amp * (0.75 + 0.25 * Math.sin(time * 0.48));
+    const bob = Math.cos(time * 1.2 + cu0 * 4) * 0.7;
     ctx.save();
     ctx.translate(p0.x + pw * 0.5, p0.y + ph);
     ctx.transform(1, 0, shear, 1, 0, bob);
@@ -673,14 +665,25 @@ function drawSwayingCanopies(time: number, mw: number, mh: number) {
   }
 }
 
+const GH_ROOF_POLY = ([[0.602, 0.092], [0.786, 0.092], [0.802, 0.146], [0.596, 0.146]] as [number, number][]).map(
+  ([u, v]) => coreUv(u, v),
+);
+const GH_FRONT_POLY = ([[0.600, 0.146], [0.802, 0.146], [0.802, 0.242], [0.600, 0.242]] as [number, number][]).map(
+  ([u, v]) => coreUv(u, v),
+);
+const [GH_GLINT_U, GH_GLINT_V] = coreUv(0.688, 0.094);
+
 function drawGlasshouseSheen(time: number, mw: number) {
   if (S.tod === 'evening' || S.weather === 'rain') return;
-  const roofPoly: [number, number][] = [[0.602, 0.092], [0.786, 0.092], [0.802, 0.146], [0.596, 0.146]];
-  const frontPoly: [number, number][] = [[0.600, 0.146], [0.802, 0.146], [0.802, 0.242], [0.600, 0.242]];
-  const cycle = (time * 0.15) % 1;
-  const sweepU = 0.575 + cycle * 0.26;
+  const gp = uvToScreen(GH_GLINT_U, GH_GLINT_V);
+  if (gp.x < -220 || gp.x > W + 220 || gp.y < -220 || gp.y > H + 220) return;
 
-  for (const poly of [roofPoly, frontPoly]) {
+  const cycle = (time * 0.15) % 1;
+  const sweepCu = 0.575 + cycle * 0.26;
+  const [swAu, swAv] = coreUv(sweepCu - 0.048, 0.085);
+  const [swBu, swBv] = coreUv(sweepCu + 0.038, 0.245);
+
+  for (const poly of [GH_ROOF_POLY, GH_FRONT_POLY]) {
     ctx.save();
     ctx.beginPath();
     poly.forEach((pt, i) => {
@@ -691,8 +694,8 @@ function drawGlasshouseSheen(time: number, mw: number) {
     ctx.closePath();
     ctx.clip();
 
-    const sA = uvToScreen(sweepU - 0.048, 0.085);
-    const sB = uvToScreen(sweepU + 0.038, 0.245);
+    const sA = uvToScreen(swAu, swAv);
+    const sB = uvToScreen(swBu, swBv);
     const g = ctx.createLinearGradient(sA.x, sA.y, sB.x, sB.y);
     g.addColorStop(0, 'rgba(255, 250, 232, 0)');
     g.addColorStop(0.45, 'rgba(255, 252, 238, 0.22)');
@@ -705,8 +708,7 @@ function drawGlasshouseSheen(time: number, mw: number) {
 
   const glint = Math.pow(0.5 + 0.5 * Math.sin(time * 1.9), 5);
   if (glint > 0.08) {
-    const gp = uvToScreen(0.688, 0.094);
-    const r = mw * 0.011 * (0.6 + glint * 0.8);
+    const r = mw * 0.0055 * (0.6 + glint * 0.8);
     ctx.save();
     ctx.translate(gp.x, gp.y);
     ctx.fillStyle = `rgba(255, 252, 236, ${0.65 * glint})`;
@@ -730,21 +732,21 @@ function updateAndDrawInsects(time: number, dt: number, mw: number) {
       const du = b.tu - b.u;
       const dv = b.tv - b.v;
       const dist = Math.hypot(du, dv);
-      if (dist < 0.012) {
+      if (dist < 0.008) {
         b.pause = 1.4 + Math.random() * 2.2;
-        b.tu = 0.24 + Math.random() * 0.54;
-        b.tv = 0.45 + Math.random() * 0.20;
+        b.tu = 0.28 + Math.random() * 0.42;
+        b.tv = 0.42 + Math.random() * 0.36;
       } else {
-        const spd = 0.036;
-        b.u += (du / dist) * spd * dt + Math.sin(time * 3.1 + b.wing) * 0.008 * dt;
-        b.v += (dv / dist) * spd * dt + Math.cos(time * 2.7 + b.wing) * 0.006 * dt;
+        const spd = 0.020;
+        b.u += (du / dist) * spd * dt + Math.sin(time * 3.1 + b.wing) * 0.004 * dt;
+        b.v += (dv / dist) * spd * dt + Math.cos(time * 2.7 + b.wing) * 0.003 * dt;
       }
     }
-    const p = uvToScreen(b.u, b.v - 0.018);
+    const p = uvToScreen(b.u, b.v - 0.009);
     if (p.x < -20 || p.x > W + 20 || p.y < -20 || p.y > H + 20) continue;
     const flapSpeed = b.pause > 0 ? 4.5 : 14.5;
     const wingSpan = Math.max(0.22, Math.abs(Math.cos(time * flapSpeed + b.wing)));
-    const sc = b.size * Math.max(0.85, Math.min(1.45, mw / 900));
+    const sc = b.size * Math.max(0.85, Math.min(1.40, mw / 1600));
     const heading = Math.atan2(b.tv - b.v, b.tu - b.u);
 
     ctx.save();
@@ -777,7 +779,7 @@ function updateAndDrawInsects(time: number, dt: number, mw: number) {
     const a = time * hb.spd + hb.ph;
     const u = hb.cu + Math.sin(a) * hb.ru;
     const v = hb.cv + Math.sin(a * 2) * hb.rv * 0.65;
-    const p = uvToScreen(u, v - 0.014);
+    const p = uvToScreen(u, v - 0.008);
     if (p.x < -15 || p.x > W + 15 || p.y < -15 || p.y > H + 15) continue;
     ctx.save();
     ctx.translate(p.x, p.y);
@@ -799,12 +801,30 @@ function updateAndDrawInsects(time: number, dt: number, mw: number) {
   }
 }
 
-// Pre-sorted plot cache to avoid per-frame array allocations
+// Pre-sorted plot cache + O(1) quad grid neighbor index for contiguous bed merging
 let sortedPlotsCache: PlotCell[] = [];
+const gridPlotIndex = new Map<string, PlotCell>();
 function rebuildPlotSortCache() {
   sortedPlotsCache = Object.values(S.plots).sort((a, b) => a.v - b.v);
+  gridPlotIndex.clear();
+  for (const p of sortedPlotsCache) {
+    gridPlotIndex.set(`${p.quadId}_${p.r}_${p.c}`, p);
+  }
 }
 rebuildPlotSortCache();
+
+const LANTERN_GLOW_PTS = (
+  [
+    [0.453, 0.216, 0.016],
+    [0.408, 0.318, 0.012],
+    [0.262, 0.268, 0.011],
+    [0.153, 0.585, 0.013],
+    [0.715, 0.203, 0.028],
+  ] as [number, number, number][]
+).map(([cu, cv, r]) => {
+  const [wu, wv] = coreUv(cu, cv);
+  return [wu, wv, r] as [number, number, number];
+});
 
 function renderWorld(time: number, dt: number) {
   ctx.fillStyle = '#1b2016';
@@ -812,38 +832,46 @@ function renderWorld(time: number, dt: number) {
   const { mw, mh } = getMapDims();
   const tl = uvToScreen(0, 0);
 
-  // LAYER 0: Film-Grade 2.5D CG Estate Baseplate
-  const bg = IMGS.estate_base;
-  if (bg && bg.complete) {
-    ctx.drawImage(bg, tl.x, tl.y, mw, mh);
-  }
-  drawSwayingCanopies(time, mw, mh);
+  // LAYER 0: Progressive LOD0 + 4x4 Frustum-Culled Panoramic CG World Chunks
+  worldStreamer.draw(ctx, tl.x, tl.y, mw, mh, W, H, cam.vu, cam.vv);
+  drawSwayingCanopies(time);
   drawGlasshouseSheen(time, mw);
 
-  // LAYER 1: Organic Feathered Ground States & 4-Dim Soil Visual Readability
+  // Compute visible UV frustum (+ generous padding for tall sunflowers/lanterns) for O(1) plot culling!
+  const visU0 = cam.u - W / (2 * mw) - 0.055;
+  const visU1 = cam.u + W / (2 * mw) + 0.055;
+  const visV0 = cam.v - H / (2 * mh) - 0.045;
+  const visV1 = cam.v + H / (2 * mh) + 0.075;
+
+  // LAYER 1: Contiguous Cedar-Framed Meadow Flowerbeds, Staked Cleared Plots & Moisture Shading
   for (const p of sortedPlotsCache) {
+    if (p.u < visU0 || p.u > visU1 || p.v < visV0 || p.v > visV1) continue;
     if (!isZoneUnlocked(S, p.zoneId)) continue;
+
+    const pts = plotScreenCorners(p);
+    const span = plotSpanFromCorners(pts);
+
     if (p.built === 'path_cobble') {
-      drawOrganicGroundPatch(p, 'tex_cobble');
+      drawContiguousCobblePath(ctx, p, pts, IMGS.tex_cobble, gridPlotIndex);
     } else if (!p.preTilled && p.soilState === 'cleared') {
-      drawOrganicGroundPatch(p, 'tex_cleared');
+      drawContiguousClearedPlot(ctx, p, pts, span, gridPlotIndex, IMGS.tex_cleared);
     } else if (!p.preTilled && p.soilState === 'tilled') {
-      drawOrganicGroundPatch(p, 'tex_tilled');
+      drawContiguousTilledBed(ctx, p, pts, span, gridPlotIndex, IMGS.estate_base, IMGS.tex_tilled);
     } else if (p.preTilled && p.soilState === 'tilled') {
-      // Pre-tilled wooden beds: progressive wet darkening OR dry pale tint
+      // Native CG wooden beds: subtle moisture darkening or dry warmth
       if (p.moisture >= 74) {
         const wa = waterAnims.get(p.id);
         const dampEase = wa ? Math.min(1, wa.t / (wa.dur * 0.65)) : 1;
-        const wetAlpha = Math.min(0.44, ((p.moisture - 70) / 30) * 0.44) * (0.35 + 0.65 * dampEase);
+        const wetAlpha = Math.min(0.42, ((p.moisture - 70) / 30) * 0.42) * (0.35 + 0.65 * dampEase);
         ctx.save();
         ctx.globalCompositeOperation = 'multiply';
-        drawPoly(p.corners, `rgba(38, 20, 8, ${wetAlpha})`, null);
+        drawScreenPoly(pts, `rgba(38, 20, 8, ${wetAlpha})`, null);
         ctx.restore();
       } else if (p.moisture <= 32) {
-        const dryAlpha = Math.min(0.22, ((36 - p.moisture) / 36) * 0.22);
+        const dryAlpha = Math.min(0.20, ((36 - p.moisture) / 36) * 0.20);
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        drawPoly(p.corners, `rgba(210, 192, 154, ${dryAlpha})`, null);
+        drawScreenPoly(pts, `rgba(210, 192, 154, ${dryAlpha})`, null);
         ctx.restore();
       }
     }
@@ -859,7 +887,7 @@ function renderWorld(time: number, dt: number) {
     const k = wa.t / wa.dur;
     const sc = uvToScreen(wa.u, wa.v);
     const p = S.plots[id];
-    const span = p ? plotSpanPx(p) : 44;
+    const span = p ? plotSpanFromCorners(plotScreenCorners(p)) : 40;
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     const rg = ctx.createRadialGradient(sc.x, sc.y, span * 0.05, sc.x, sc.y, span * (0.25 + k * 0.52));
@@ -880,168 +908,163 @@ function renderWorld(time: number, dt: number) {
     ctx.restore();
   }
 
-  // LAYER 2: Subtle Contextual Grid (ONLY visible in active tool/selection; ZERO clutter in browse!)
+  // LAYER 2: Refined Filigree Contextual Plot Guides (ONLY in active tool/selection; ZERO clutter in browse!)
   if (V.tool || V.selectedPlotId || V.batchIds.size > 0 || V.transplantSourceId) {
     for (const p of sortedPlotsCache) {
+      if (p.u < visU0 || p.u > visU1 || p.v < visV0 || p.v > visV1) continue;
       if (!isZoneUnlocked(S, p.zoneId)) continue;
+
+      const pts = plotScreenCorners(p);
       const isSwept = V.batchIds.has(p.id) || V.hoveredPlotId === p.id;
-      let fill: string | null = null;
-      let stroke: string | null = null;
-      let lw = 0.85;
-      let dash: number[] | null = null;
 
       if (V.transplantSourceId === p.id) {
-        fill = 'rgba(248, 214, 128, 0.36)';
-        stroke = 'rgba(255, 240, 186, 0.95)';
-        lw = 1.6;
+        drawScreenPoly(pts, 'rgba(248, 214, 128, 0.34)', 'rgba(255, 240, 186, 0.95)', 1.5);
       } else if (V.batchIds.has(p.id)) {
-        fill = 'rgba(156, 214, 122, 0.32)';
-        stroke = 'rgba(222, 248, 192, 0.86)';
-        lw = 1.2;
+        drawScreenPoly(pts, 'rgba(156, 214, 122, 0.30)', 'rgba(222, 248, 192, 0.86)', 1.2);
       } else if (V.selectedPlotId === p.id) {
-        fill = 'rgba(244, 224, 162, 0.22)';
-        stroke = 'rgba(250, 232, 174, 0.88)';
-        lw = 1.2;
+        drawScreenPoly(pts, 'rgba(244, 224, 162, 0.20)', 'rgba(250, 232, 174, 0.90)', 1.25);
+      } else if (V.tool === 'clear_till') {
+        if (V.reclaimMode === 'restore_grass') {
+          if (p.preTilled || p.speciesId || p.built || p.soilState === 'wilderness') continue;
+          if (isSwept) {
+            drawScreenPoly(pts, 'rgba(168, 218, 132, 0.30)', 'rgba(224, 248, 196, 0.90)', 1.2);
+          } else {
+            drawPlotCornerBrackets(ctx, pts, 'rgba(210, 238, 176, 0.52)');
+          }
+        } else if (V.reclaimMode === 'clear_only') {
+          if (p.speciesId || p.built === 'path_cobble' || p.soilState !== 'wilderness') continue;
+          if (isSwept) {
+            drawScreenPoly(pts, 'rgba(238, 220, 174, 0.26)', 'rgba(248, 236, 198, 0.88)', 1.2);
+          } else {
+            drawPlotCornerBrackets(ctx, pts, 'rgba(244, 232, 192, 0.36)');
+          }
+        } else {
+          // Default `reclaim` (1-step cedar bed reclamation)
+          if (p.speciesId || p.built === 'path_cobble' || p.soilState === 'tilled') continue;
+          if (isSwept) {
+            drawScreenPoly(pts, 'rgba(212, 168, 114, 0.32)', 'rgba(248, 228, 176, 0.92)', 1.3);
+          } else {
+            drawPlotCornerBrackets(ctx, pts, 'rgba(244, 228, 184, 0.38)');
+          }
+        }
       } else if (V.tool === 'sow') {
         if (p.speciesId || p.built === 'path_cobble' || p.soilState !== 'tilled') continue;
         if (isSwept) {
-          fill = 'rgba(156, 214, 122, 0.32)';
-          stroke = 'rgba(222, 248, 192, 0.82)';
-          lw = 1.15;
+          drawScreenPoly(pts, 'rgba(156, 214, 122, 0.30)', 'rgba(222, 248, 192, 0.84)', 1.2);
         } else {
-          stroke = 'rgba(246, 242, 220, 0.28)';
-          lw = 0.85;
-        }
-      } else if (V.tool === 'clear_till') {
-        if (p.speciesId || p.built === 'path_cobble' || p.soilState === 'tilled') continue;
-        if (isSwept) {
-          fill = 'rgba(156, 214, 122, 0.30)';
-          stroke = 'rgba(226, 248, 194, 0.82)';
-          lw = 1.15;
-        } else {
-          stroke = 'rgba(244, 234, 194, 0.24)';
-          lw = 0.8;
-          dash = [3, 4];
+          drawPlotCornerBrackets(ctx, pts, 'rgba(246, 240, 216, 0.34)');
         }
       } else if (V.tool === 'water') {
         if (p.soilState === 'wilderness' || p.built === 'path_cobble' || p.moisture >= 96) continue;
         if (isSwept) {
-          fill = 'rgba(148, 218, 244, 0.30)';
-          stroke = 'rgba(202, 242, 255, 0.84)';
-          lw = 1.15;
+          drawScreenPoly(pts, 'rgba(148, 218, 244, 0.30)', 'rgba(202, 242, 255, 0.86)', 1.2);
         } else {
-          stroke = 'rgba(182, 232, 250, 0.28)';
-          lw = 0.85;
+          drawPlotCornerBrackets(ctx, pts, 'rgba(182, 232, 250, 0.34)');
         }
       } else if (V.tool === 'fertilize') {
         if (p.soilState !== 'tilled' || p.built === 'path_cobble' || (p.fert && p.fertility >= 95)) continue;
         if (isSwept) {
-          fill = 'rgba(156, 214, 122, 0.28)';
-          stroke = 'rgba(248, 232, 172, 0.84)';
-          lw = 1.15;
+          drawScreenPoly(pts, 'rgba(244, 218, 146, 0.28)', 'rgba(248, 232, 172, 0.86)', 1.2);
         } else {
-          stroke = 'rgba(248, 232, 172, 0.32)';
-          lw = 0.85;
+          drawPlotCornerBrackets(ctx, pts, 'rgba(248, 232, 172, 0.34)');
         }
       } else if (V.tool === 'prune') {
         if (!p.speciesId || p.pruned || p.plantStage === 'seed' || p.plantStage === 'sprouting') continue;
         if (isSwept) {
-          fill = 'rgba(156, 214, 122, 0.28)';
-          stroke = 'rgba(218, 248, 192, 0.84)';
-          lw = 1.15;
+          drawScreenPoly(pts, 'rgba(156, 214, 122, 0.28)', 'rgba(218, 248, 192, 0.86)', 1.2);
         } else {
-          stroke = 'rgba(218, 248, 192, 0.30)';
-          lw = 0.85;
+          drawPlotCornerBrackets(ctx, pts, 'rgba(218, 248, 192, 0.36)');
         }
       } else if (V.tool === 'harvest') {
         if (p.plantStage !== 'blooming' && p.plantStage !== 'seeding') continue;
         if (isSwept) {
-          fill = 'rgba(246, 218, 146, 0.34)';
-          stroke = 'rgba(255, 238, 184, 0.92)';
-          lw = 1.2;
+          drawScreenPoly(pts, 'rgba(246, 218, 146, 0.34)', 'rgba(255, 238, 184, 0.92)', 1.25);
         } else {
-          stroke = 'rgba(255, 232, 178, 0.48)';
-          lw = 0.95;
+          drawPlotCornerBrackets(ctx, pts, 'rgba(255, 232, 178, 0.56)', null, 1.1);
         }
       } else if (V.tool === 'transplant') {
         if (!V.transplantSourceId) {
           if (!p.speciesId) continue;
-          stroke = isSwept ? 'rgba(255, 238, 180, 0.9)' : 'rgba(244, 224, 162, 0.36)';
-          if (isSwept) fill = 'rgba(244, 224, 162, 0.22)';
+          drawPlotCornerBrackets(
+            ctx,
+            pts,
+            isSwept ? 'rgba(255, 238, 180, 0.92)' : 'rgba(244, 224, 162, 0.42)',
+            isSwept ? 'rgba(244, 224, 162, 0.22)' : null,
+          );
         } else {
           if (p.speciesId || p.soilState !== 'tilled' || p.built === 'path_cobble') continue;
-          stroke = isSwept ? 'rgba(218, 248, 190, 0.9)' : 'rgba(176, 226, 134, 0.40)';
-          if (isSwept) fill = 'rgba(156, 214, 122, 0.30)';
+          drawPlotCornerBrackets(
+            ctx,
+            pts,
+            isSwept ? 'rgba(218, 248, 190, 0.92)' : 'rgba(176, 226, 134, 0.42)',
+            isSwept ? 'rgba(156, 214, 122, 0.28)' : null,
+          );
         }
       } else if (V.tool === 'box_select') {
         if (isSwept) {
-          fill = 'rgba(156, 214, 122, 0.22)';
-          stroke = 'rgba(222, 248, 192, 0.72)';
+          drawScreenPoly(pts, 'rgba(156, 214, 122, 0.22)', 'rgba(222, 248, 192, 0.72)', 1.1);
         }
       } else if (V.tool === 'build') {
         if (p.built || p.speciesId) continue;
-        if (isSwept) {
-          fill = 'rgba(156, 214, 122, 0.30)';
-          stroke = 'rgba(218, 248, 190, 0.82)';
-          lw = 1.15;
-        } else {
-          stroke = 'rgba(244, 240, 214, 0.22)';
-          lw = 0.8;
-        }
+        drawPlotCornerBrackets(
+          ctx,
+          pts,
+          isSwept ? 'rgba(218, 248, 190, 0.86)' : 'rgba(244, 240, 214, 0.28)',
+          isSwept ? 'rgba(156, 214, 122, 0.28)' : null,
+        );
       } else if (V.tool === 'demolish') {
         if (!p.built) continue;
-        fill = isSwept ? 'rgba(232, 126, 118, 0.34)' : 'rgba(232, 130, 122, 0.16)';
-        stroke = 'rgba(248, 164, 156, 0.84)';
-        lw = 1.1;
+        drawScreenPoly(
+          pts,
+          isSwept ? 'rgba(232, 126, 118, 0.34)' : 'rgba(232, 130, 122, 0.16)',
+          'rgba(248, 164, 156, 0.84)',
+          1.1,
+        );
       }
-      if (fill || stroke) drawPoly(p.corners, fill, stroke, lw, dash);
     }
   }
 
-  // LAYER 3: Back-to-Front Depth-Sorted 7-Stage Botanical Sprites, Wild Weeds & Built Props
+  // LAYER 3: Frustum-Culled Back-to-Front 7-Stage Botanical Sprites & Props
   for (const p of sortedPlotsCache) {
+    if (p.u < visU0 || p.u > visU1 || p.v < visV0 || p.v > visV1) continue;
+
     const h1 = hash2(p.r, p.c, 1);
     const h2 = hash2(p.r, p.c, 2);
     const h3 = hash2(p.r, p.c, 3);
     const h4 = hash2(p.r, p.c, 4);
-    const h5 = hash2(p.r, p.c, 7);
-    const span = plotSpanPx(p);
-    const wave = Math.sin(time * 1.9 - p.u * 7.8 - p.v * 4.2 + h1 * 1.6);
-    const gust = 0.72 + 0.28 * Math.sin(time * 0.62 - p.u * 3.1);
+    const pts = plotScreenCorners(p);
+    const span = plotSpanFromCorners(pts);
+    const wave = Math.sin(time * 1.9 - p.u * 14.0 - p.v * 8.0 + h1 * 1.6);
+    const gust = 0.72 + 0.28 * Math.sin(time * 0.62 - p.u * 6.0);
     const sway = wave * gust * 0.040;
     const restTilt = (h4 - 0.5) * 0.11;
-    const shadeVar = 0.93 + h1 * 0.13;
-    const hueShift = (h5 - 0.5) * 11;
-    const satVar = 0.92 + h2 * 0.16;
 
     if (p.built === 'bed_stone' || p.built === 'bed_wood') {
-      drawBotanicalSprite('pr_' + p.built, p.u, p.v + 0.004, span, 1.32, 0, p.builtRot % 2 === 1, true);
+      drawBotanicalSprite('pr_' + p.built, p.u, p.v + 0.002, span, 1.32, 0, p.builtRot % 2 === 1, true);
     }
 
-    // Wild grass tufts on unlocked outdoor wilderness plots (never inside glasshouse or locked zones)
-    if (p.soilState === 'wilderness' && p.built !== 'path_cobble' && p.zoneId !== 'zone_gh' && isZoneUnlocked(S, p.zoneId)) {
-      const threshold = p.preTilled ? 0.52 : 0.66;
-      if (h1 > threshold) {
-        const wScale = (p.preTilled ? 0.52 : 0.58) + h2 * 0.26;
+    // Subtle wildflower grass tufts ONLY on natural grass meadows (`!preTilled`), sparse & organic
+    if (!p.preTilled && p.soilState === 'wilderness' && p.built !== 'path_cobble' && isZoneUnlocked(S, p.zoneId)) {
+      if (h1 > 0.76) {
+        const wScale = 0.52 + h2 * 0.22;
         drawBotanicalSprite(
           'pl_weeds',
-          p.u + (h2 - 0.5) * 0.014,
-          p.v + (h3 - 0.5) * 0.008,
+          p.u + (h2 - 0.5) * 0.007,
+          p.v + (h3 - 0.5) * 0.004,
           span,
           wScale,
           sway * 0.65,
           h3 > 0.5,
           false,
           restTilt * 0.5,
-          shadeVar * 0.86,
         );
       }
     }
 
     if (p.speciesId && p.plantStage) {
       const sp = getSpecies(S, p.speciesId);
-      const jitterU = (h1 - 0.5) * 0.012;
-      const jitterV = (h2 - 0.5) * 0.008;
+      const jitterU = (h1 - 0.5) * 0.006;
+      const jitterV = (h2 - 0.5) * 0.004;
 
       let popScale = 1.0;
       const sa = stageAnims.get(p.id);
@@ -1077,31 +1100,30 @@ function renderWorld(time: number, dt: number) {
 
       if (p.plantStage === 'seed') {
         const sc = 0.46 * (0.92 + h4 * 0.16) * popScale;
-        drawBotanicalSprite('pl_seed', p.u + jitterU * 0.5, p.v + jitterV * 0.5, span, sc, 0, h3 > 0.5, false, 0, shadeVar, 0, 1.0, 0.72);
+        drawBotanicalSprite('pl_seed', p.u + jitterU * 0.5, p.v + jitterV * 0.5, span, sc, 0, h3 > 0.5, false, 0, 0.72);
       } else if (p.plantStage === 'sprouting') {
         const sc = 0.52 * (0.90 + h4 * 0.18) * popScale;
-        drawBotanicalSprite('pl_sprouting', p.u + jitterU * 0.7, p.v + jitterV * 0.7, span, sc, sway * 0.55, h3 > 0.5, false, restTilt * 0.25, shadeVar, 0, 1.0, 0.78);
+        drawBotanicalSprite('pl_sprouting', p.u + jitterU * 0.7, p.v + jitterV * 0.7, span, sc, sway * 0.55, h3 > 0.5, false, restTilt * 0.25, 0.78);
       } else if (p.plantStage === 'seedling') {
         const sc = (0.62 + Math.min(1, (p.prog - 0.22) / 0.18) * 0.18) * (0.88 + h4 * 0.22) * popScale;
-        drawBotanicalSprite('pl_seedling', p.u + jitterU, p.v + jitterV, span, sc, sway * 0.75, h3 > 0.5, false, restTilt * 0.4, shadeVar);
+        drawBotanicalSprite('pl_seedling', p.u + jitterU, p.v + jitterV, span, sc, sway * 0.75, h3 > 0.5, false, restTilt * 0.4);
       } else if (p.plantStage === 'growing') {
         const sc = (0.82 + Math.min(1, (p.prog - 0.40) / 0.30) * 0.22) * (0.88 + h2 * 0.22) * popScale;
-        drawBotanicalSprite('pl_growing', p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt * 0.6, shadeVar);
+        drawBotanicalSprite('pl_growing', p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt * 0.6);
       } else if (p.plantStage === 'budding') {
         const swell = 1 + Math.sin(time * 2.2 + h1 * 5) * 0.018;
         const sc = (0.96 + Math.min(1, (p.prog - 0.70) / 0.30) * 0.18) * (0.88 + h2 * 0.22) * popScale * swell;
-        drawBotanicalSprite('pl_budding', p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt * 0.7, shadeVar, (sp?.budHueDeg ?? 0) * 0.12, satVar);
+        drawBotanicalSprite('pl_budding', p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt * 0.7);
       } else if (p.plantStage === 'blooming') {
         const variantSeed = hash2(p.r, p.c, 9) + p.dayPlanted * 0.13;
         const key = speciesSpriteKey(sp, p.ph, variantSeed);
         const tallBonus = p.speciesId === 'sunflower' ? 1.40 : p.speciesId === 'lavender' ? 1.34 : 1.24;
         const sc = tallBonus * (0.84 + h2 * 0.30) * popScale;
-        drawBotanicalSprite(key, p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt, shadeVar, hueShift, satVar);
+        drawBotanicalSprite(key, p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt);
       } else if (p.plantStage === 'seeding') {
         const sc = 1.16 * (0.88 + h2 * 0.24) * popScale;
-        drawBotanicalSprite('pl_seeding', p.u + jitterU, p.v + jitterV, span, sc, sway * 0.9, h3 > 0.5, false, restTilt * 0.8, shadeVar, hueShift * 0.5, 1.05);
-        // Subtle warm golden aura on ready-to-collect seed heads
-        const bp = uvToScreen(p.u + jitterU, p.v - 0.022);
+        drawBotanicalSprite('pl_seeding', p.u + jitterU, p.v + jitterV, span, sc, sway * 0.9, h3 > 0.5, false, restTilt * 0.8);
+        const bp = uvToScreen(p.u + jitterU, p.v - 0.011);
         const pulse = 0.5 + 0.5 * Math.sin(time * 3.0 + h1 * 6);
         ctx.save();
         const gg = ctx.createRadialGradient(bp.x, bp.y, 1, bp.x, bp.y, span * 0.45);
@@ -1117,7 +1139,7 @@ function renderWorld(time: number, dt: number) {
 
     if (p.built === 'fence_wood' || p.built === 'trellis_arch' || p.built === 'lantern') {
       const pm = p.built === 'lantern' ? 1.85 : p.built === 'trellis_arch' ? 1.66 : 1.15;
-      drawBotanicalSprite('pr_' + p.built, p.u, p.v + 0.003, span, pm, 0, p.builtRot % 2 === 1, true);
+      drawBotanicalSprite('pr_' + p.built, p.u, p.v + 0.002, span, pm, 0, p.builtRot % 2 === 1, true);
     }
   }
 
@@ -1152,11 +1174,16 @@ function renderWorld(time: number, dt: number) {
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Wispy Cottage Chimney Smoke
+  // Wispy Cottage Chimney Smoke aligned to panoramic chimney
   for (const sm of smokePuffs) {
     const life = (time * 0.14 + sm.phase) % 1;
-    const sp = uvToScreen(0.533 + life * 0.034 + Math.sin(time * 1.1 + sm.phase * 8) * 0.005, 0.036 - life * 0.068);
-    const rad = mw * (0.010 + life * 0.022);
+    const [su, sv] = coreUv(
+      0.533 + life * 0.034 + Math.sin(time * 1.1 + sm.phase * 8) * 0.005,
+      0.036 - life * 0.068,
+    );
+    const sp = uvToScreen(su, sv);
+    if (sp.x < -80 || sp.x > W + 80 || sp.y < -80 || sp.y > H + 80) continue;
+    const rad = mw * (0.005 + life * 0.011);
     const alpha = Math.sin(life * Math.PI) * 0.22;
     const g = ctx.createRadialGradient(sp.x, sp.y, 1, sp.x, sp.y, rad);
     g.addColorStop(0, `rgba(250, 246, 240, ${alpha})`);
@@ -1169,13 +1196,7 @@ function renderWorld(time: number, dt: number) {
 
   // Warm Lantern & Window Halos
   const glowMult = S.tod === 'evening' ? 1.30 : 0.24;
-  for (const [lu, lv, r] of [
-    [0.453, 0.216, 0.032],
-    [0.408, 0.318, 0.024],
-    [0.262, 0.268, 0.022],
-    [0.153, 0.585, 0.026],
-    [0.715, 0.203, 0.056],
-  ]) {
+  for (const [lu, lv, r] of LANTERN_GLOW_PTS) {
     const lp = uvToScreen(lu, lv);
     if (lp.x < -80 || lp.x > W + 80 || lp.y < -80 || lp.y > H + 80) continue;
     const pulse = 0.93 + 0.07 * Math.sin(time * 2.8 + lu * 12);
@@ -1279,7 +1300,7 @@ function renderWorld(time: number, dt: number) {
   }
 }
 
-// ===== Hit-Testing & GestureFSM Integration =====
+// ===== Hit-Testing, Inertial Pan Physics & GestureFSM =====
 function pickPlot(sx: number, sy: number): PlotCell | null {
   const { u, v } = screenToUv(sx, sy);
   for (const p of sortedPlotsCache) {
@@ -1288,11 +1309,26 @@ function pickPlot(sx: number, sy: number): PlotCell | null {
   return null;
 }
 
+let lastPanEventAt = performance.now();
 function panBy(dx: number, dy: number) {
+  const now = performance.now();
+  const dtSec = Math.max(0.008, Math.min(0.08, (now - lastPanEventAt) / 1000));
+  lastPanEventAt = now;
+
   const { mw, mh } = getMapDims();
-  cam.tu -= dx / mw;
-  cam.tv -= dy / mh;
-  clampCam();
+  const { minU, maxU, minV, maxV } = getCamBounds(cam.tzoom);
+
+  // Soft elastic resistance when dragging near the outer edge of the panoramic estate
+  const resistU = cam.tu < minU || cam.tu > maxU ? 0.35 : 1.0;
+  const resistV = cam.tv < minV || cam.tv > maxV ? 0.35 : 1.0;
+  const du = (-dx / mw) * resistU;
+  const dv = (-dy / mh) * resistV;
+
+  cam.tu += du;
+  cam.tv += dv;
+  cam.vu = cam.vu * 0.45 + (du / dtSec) * 0.55;
+  cam.vv = cam.vv * 0.45 + (dv / dtSec) * 0.55;
+  clampCam(true);
 }
 
 function canvasXY(e: { clientX: number; clientY: number }) {
@@ -1358,7 +1394,14 @@ function applyToolAt(p: PlotCell, isTap: boolean) {
   } else if (V.tool === 'harvest') {
     res = harvestPlot(S, p.id);
   } else if (V.tool === 'clear_till') {
-    res = p.soilState === 'wilderness' ? clearWilderness(S, p.id) : tillPlot(S, p.id);
+    if (V.reclaimMode === 'restore_grass') {
+      res = restoreMeadowPlot(S, p.id);
+    } else if (V.reclaimMode === 'clear_only') {
+      res = clearWilderness(S, p.id);
+    } else {
+      // Default `reclaim`: seamless 1-step clear + cedar-bed tilling!
+      res = tillPlot(S, p.id);
+    }
   } else if (V.tool === 'build') {
     res = buildOnPlot(S, p.id, V.buildId, V.buildRot);
   } else if (V.tool === 'demolish') {
@@ -1406,8 +1449,10 @@ function renderMarquee(rect: BoxRect | null) {
 const gesture = new GestureFSM({
   onPan: (dx, dy) => panBy(dx, dy),
   onPinchZoom: (dz) => {
+    cam.vu = 0;
+    cam.vv = 0;
     cam.tzoom += dz;
-    clampCam();
+    clampCam(false);
   },
   onHover: (x, y) => {
     if (V.tool) {
@@ -1436,10 +1481,12 @@ const gesture = new GestureFSM({
     const p = pickPlot(x, y);
     if (p && p.speciesId) {
       V.selectedPlotId = null;
+      cam.vu = 0;
+      cam.vv = 0;
       cam.tu = p.u;
       cam.tv = p.v;
-      cam.tzoom = Math.max(cam.tzoom, 0.72);
-      clampCam();
+      cam.tzoom = Math.max(cam.tzoom, 0.75);
+      clampCam(false);
       openSheet(p.id);
       renderContextPill();
     }
@@ -1449,9 +1496,9 @@ const gesture = new GestureFSM({
     if (p) {
       applyToolAt(p, true);
     } else if (V.tool === 'sow') {
-      toast('请点击已开垦的空耕地进行播种');
+      toast('请点击木框花床或已开垦的花畦播种');
     } else if (V.tool === 'clear_till') {
-      toast('请点击草坪或荒地进行清理开垦');
+      toast('请点击向阳草坪区域进行开垦筑畦');
     }
   },
   onBrushPoint: (x, y, isStart) => {
@@ -1470,7 +1517,13 @@ const gesture = new GestureFSM({
       const sp = getSpecies(S, V.seedId);
       toast(`连续播种完成：共播下 ${swipeActionCount} 株${sp ? ` ${sp.name}` : ''}`);
     } else if (V.tool === 'clear_till' && swipeActionCount > 1) {
-      toast(`连续开垦完成：共整理 ${swipeActionCount} 块土地`);
+      const verb =
+        V.reclaimMode === 'restore_grass'
+          ? '还原草坪'
+          : V.reclaimMode === 'clear_only'
+            ? '除草平整'
+            : '连片开垦筑畦';
+      toast(`${verb}完成：共整理 ${swipeActionCount} 块土地`);
     } else if (V.tool === 'water' && swipeActionCount > 1) {
       toast(`连续浇水完成：共浇润 ${swipeActionCount} 块土地`);
     }
@@ -1511,6 +1564,10 @@ canvas.addEventListener('pointerdown', (e) => {
   } catch {
     // ignore
   }
+  cam.dragging = true;
+  cam.vu = 0;
+  cam.vv = 0;
+  lastPanEventAt = performance.now();
   if (V.timePopover || V.morePopover) {
     V.timePopover = false;
     V.morePopover = false;
@@ -1524,13 +1581,27 @@ canvas.addEventListener('pointermove', (e) => {
   const pt = canvasXY(e);
   gesture.onPointerMove(e.pointerId, pt.x, pt.y, performance.now());
 });
-canvas.addEventListener('pointerup', (e) => {
+function handlePointerEnd(e: PointerEvent, isCancel: boolean) {
   const pt = canvasXY(e);
-  gesture.onPointerUp(e.pointerId, pt.x, pt.y, performance.now());
-});
-canvas.addEventListener('pointercancel', (e) => {
-  gesture.onPointerCancel(e.pointerId);
-});
+  if (isCancel) {
+    cam.vu = 0;
+    cam.vv = 0;
+    gesture.onPointerCancel(e.pointerId);
+  } else {
+    // If finger lingered stationary >90ms before release, suppress flick velocity
+    if (performance.now() - lastPanEventAt > 90) {
+      cam.vu = 0;
+      cam.vv = 0;
+    }
+    gesture.onPointerUp(e.pointerId, pt.x, pt.y, performance.now());
+  }
+  if (gesture.getPhase() === 'idle') {
+    cam.dragging = false;
+    clampCam(false);
+  }
+}
+canvas.addEventListener('pointerup', (e) => handlePointerEnd(e, false));
+canvas.addEventListener('pointercancel', (e) => handlePointerEnd(e, true));
 canvas.addEventListener('pointerleave', () => {
   V.hoveredPlotId = null;
 });
@@ -1539,13 +1610,15 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
+    cam.vu = 0;
+    cam.vv = 0;
     cam.tzoom -= Math.sign(e.deltaY) * 0.075;
-    clampCam();
+    clampCam(false);
   },
   { passive: false },
 );
 
-// ===== MINIMALIST FILIGREE UI (Locked 1:1 Baseline Layout) =====
+// ===== MINIMALIST FILIGREE UI =====
 const IC = {
   sprout: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v-8.5"/><path d="M12 11.5c0-4 3-6.5 6.5-6.5 0 3.7-2.6 6.5-6.5 6.5Z"/><path d="M12 13.5c0-3.3-2.5-5.5-5.5-5.5 0 3.2 2.2 5.5 5.5 5.5Z"/></svg>`,
   build: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10.5V19h11v-8.5"/><path d="M10.5 19v-4.2h3V19"/></svg>`,
@@ -1560,6 +1633,9 @@ const IC = {
   fert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.5 7h7l2 4.5v6.5a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-6.5l2-4.5Z"/><path d="M12 15v-3M10.5 13.5h3"/></svg>`,
   prune: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="17.5" r="2.2"/><circle cx="17" cy="17.5" r="2.2"/><path d="M8.6 15.8 16.5 5.5M15.4 15.8 7.5 5.5"/></svg>`,
   till: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M15 4 20 9l-7.5 7.5-5-5L15 4Z"/><path d="M9.5 14.5 4.5 19.5"/></svg>`,
+  bed: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.5 12 10l8 4.5-8 4.5-8-4.5Z"/><path d="M4 14.5v3L12 22l8-4.5v-3"/></svg>`,
+  rake: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 17h14M7 17v3M12 17v3M17 17v3M12 4v13"/></svg>`,
+  grass: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19c0-4-1.5-7-3.5-9M12 19c0-5 1-8.5 3-11M17 19c0-3.5 1.5-6 3.5-7.5M4 19h16"/></svg>`,
   transplant: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17v-5a4 4 0 0 1 4-4h6"/><path d="m14 5 3 3-3 3"/><path d="M5 17h4"/></svg>`,
   box: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="3 2.5"><rect x="4.5" y="5.5" width="15" height="13" rx="2.5"/></svg>`,
   map: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6.5 9.5 4.5l5 2L20 4.5v13l-5.5 2-5-2L4 19.5v-13Z"/><path d="M9.5 4.5v13M14.5 6.5v13"/></svg>`,
@@ -1778,7 +1854,7 @@ function renderBottomUI() {
           <button class="b-cancel" id="b-bcancel">清空</button>
         </div>
         <div class="batch-acts">
-          ${canTill ? `<button class="b-ok" data-ba="clear_till">批量开垦 (${canTill})</button>` : ''}
+          ${canTill ? `<button class="b-ok" data-ba="clear_till">连片开垦 (${canTill})</button>` : ''}
           ${canSow ? `<button class="b-ok" data-ba="sow">播${sp?.name.slice(0, 3) ?? '种'} (${Math.min(canSow, S.seeds[V.seedId] || 0)})</button>` : ''}
           ${canWater ? `<button class="b-ok" data-ba="water">批量浇水 (${canWater})</button>` : ''}
           ${canFert ? `<button class="b-ok" data-ba="fertilize">批量施肥 (${Math.min(canFert, S.res.fert)})</button>` : ''}
@@ -1799,7 +1875,26 @@ function renderBottomUI() {
       anemone: '银莲花',
       lily: '铃兰',
     };
-    if (V.tool === 'sow' || V.tool === 'box_select') {
+    if (V.tool === 'clear_till') {
+      const hintMap: Record<ReclaimSubMode, string> = {
+        reclaim: '点按或滑过草坪，自动连片筑起木框沃土花畦',
+        clear_only: '除草平整并拉起木桩麻绳定位线，收集木石',
+        restore_grass: '将空闲自建花畦还原为自然向阳草甸',
+      };
+      trayHtml += `
+        <div class="reclaim-drawer">
+          <div class="rc-head">
+            <span>${hintMap[V.reclaimMode]}</span>
+            <strong>木 ${S.res.wood} · 石 ${S.res.stone}</strong>
+          </div>
+          <div class="rc-seg">
+            <button class="rc-btn ${V.reclaimMode === 'reclaim' ? 'active' : ''}" data-rc="reclaim">${IC.bed}<span>筑畦开垦</span></button>
+            <button class="rc-btn ${V.reclaimMode === 'clear_only' ? 'active' : ''}" data-rc="clear_only">${IC.rake}<span>除草平整</span></button>
+            <button class="rc-btn ${V.reclaimMode === 'restore_grass' ? 'active' : ''}" data-rc="restore_grass">${IC.grass}<span>还原草坪</span></button>
+          </div>
+        </div>
+      `;
+    } else if (V.tool === 'sow' || V.tool === 'box_select') {
       trayHtml += `
         <div class="sub-drawer glass">
           <div class="strip">${allSpecies(S)
@@ -1937,6 +2032,14 @@ function renderBottomUI() {
         else if (next === 'transplant') toast('点击一株已种花卉，再点击空耕地完成移栽');
       }),
   );
+  nav.querySelectorAll('[data-rc]').forEach(
+    (b) =>
+      ((b as HTMLElement).onclick = () => {
+        V.reclaimMode = (b as HTMLElement).dataset.rc as ReclaimSubMode;
+        audio.playTap();
+        renderBottomUI();
+      }),
+  );
   nav.querySelectorAll('[data-sd]').forEach(
     (b) =>
       ((b as HTMLElement).onclick = () => {
@@ -2013,9 +2116,9 @@ function positionContextPill() {
     el.classList.add('hidden');
     return;
   }
-  const scr = uvToScreen(p.u, p.v - 0.025);
+  const scr = uvToScreen(p.u, p.v - 0.013);
   el.classList.remove('hidden');
-  el.style.left = Math.max(106, Math.min(W - 106, scr.x)) + 'px';
+  el.style.left = Math.max(114, Math.min(W - 114, scr.x)) + 'px';
   el.style.top = Math.max(115, Math.min(H - 135, scr.y)) + 'px';
 }
 
@@ -2028,31 +2131,38 @@ function renderContextPill() {
   }
   positionContextPill();
 
+  let dotColor = '#b9d888';
   let btns: [string, string, boolean][] = [];
   if (p.built === 'path_cobble') {
+    dotColor = '#b8b0a0';
     btns = [
-      ['demolish', '拆除道路', false],
+      ['demolish', '拆除小径', false],
       ['buildHere', '建造', false],
     ];
   } else if (p.soilState === 'wilderness') {
+    dotColor = '#98c474';
     btns = [
-      ['clear', '清理荒地', true],
-      ['till', '开垦', false],
+      ['till', '筑畦开垦', true],
+      ['clear', '除草平整', false],
       ['buildHere', '建造', false],
     ];
   } else if (p.soilState === 'cleared') {
+    dotColor = '#dcc48e';
     btns = [
-      ['till', '开垦翻土', true],
+      ['till', '翻耕筑畦', true],
+      ['restore', '还原草坪', false],
       ['buildHere', '建造', false],
     ];
   } else if (!p.speciesId) {
+    dotColor = '#b88658';
     btns = [
       ['sowHere', '播种', true],
       ['water', '浇水', false],
       ['fert', '底肥', false],
-      ['buildHere', '建造', false],
+      ...(!p.preTilled ? ([['restore', '还原草坪', false]] as [string, string, boolean][]) : ([['buildHere', '建造', false]] as [string, string, boolean][])),
     ];
   } else {
+    dotColor = p.plantStage === 'blooming' ? '#f4a8be' : p.plantStage === 'seeding' ? '#f0cf78' : '#96d47a';
     const harvestLabel = p.plantStage === 'seeding' ? '采种' : '采收';
     const isReady = p.plantStage === 'blooming' || p.plantStage === 'seeding';
     btns = [
@@ -2068,11 +2178,11 @@ function renderContextPill() {
   const soilHint =
     p.soilState === 'tilled'
       ? ` · 湿${Math.round(p.moisture)}% 肥${Math.round(p.fertility)}% ${sunLabel}`
-      : '';
+      : ` · ${sunLabel}`;
 
   el.innerHTML = `
-    <div class="ctx-title">${label}${soilHint}</div>
-    <div class="ctx-btns glass">${btns.map(([a, lb, pr]) => `<button class="ctx-b ${pr ? 'pri' : ''}" data-ca="${a}">${lb}</button>`).join('')}</div>
+    <div class="ctx-title"><span class="ctx-dot" style="background:${dotColor}"></span><span>${label}${soilHint}</span></div>
+    <div class="ctx-btns">${btns.map(([a, lb, pr]) => `<button class="ctx-b ${pr ? 'pri' : ''}" data-ca="${a}">${lb}</button>`).join('')}</div>
   `;
   el.querySelectorAll('[data-ca]').forEach(
     (b) =>
@@ -2116,13 +2226,15 @@ function renderContextPill() {
             ? clearWilderness(S, p.id)
             : act === 'till'
               ? tillPlot(S, p.id)
-              : act === 'water'
-                ? waterPlot(S, p.id)
-                : act === 'fert'
-                  ? fertilizePlot(S, p.id)
-                  : act === 'demolish'
-                    ? demolishOnPlot(S, p.id)
-                    : harvestPlot(S, p.id);
+              : act === 'restore'
+                ? restoreMeadowPlot(S, p.id)
+                : act === 'water'
+                  ? waterPlot(S, p.id)
+                  : act === 'fert'
+                    ? fertilizePlot(S, p.id)
+                    : act === 'demolish'
+                      ? demolishOnPlot(S, p.id)
+                      : harvestPlot(S, p.id);
         toast(r.message, !r.ok);
         if (r.ok) {
           playFxEvents(r.fx);
@@ -2237,10 +2349,12 @@ function renderSheet() {
         }
         if (a === 'photo') {
           closeSheet();
+          cam.vu = 0;
+          cam.vv = 0;
           cam.tu = p.u;
           cam.tv = p.v;
           cam.tzoom = 0.85;
-          clampCam();
+          clampCam(false);
           enterPhotoMode();
           return;
         }
@@ -2338,13 +2452,16 @@ function renderModal() {
     const total = sortedPlotsCache.length;
     const open = sortedPlotsCache.filter((p) => isZoneUnlocked(S, p.zoneId)).length;
     wrap(
-      '庄园全景与土地扩建',
+      '全景花屿地图与扩建',
       `
-      <div style="font-size:12px;color:var(--sub);">庄园共 <strong style="color:var(--gold)">${total}</strong> 块可种可建土地（已开放 ${open} 格）。点击小地图移动镜头，或使用收益扩建新区域。</div>
+      <div style="font-size:12px;color:var(--sub);">全景庄园共 <strong style="color:var(--gold)">${total}</strong> 块可种可建土地（已开放 ${open} 格）。点击全景地图任意位置滑翔前往。</div>
       <div class="mm-box" id="mm-box">
-        <img src="${ASSETS.estate_base}" alt="庄园地图" />
+        <img src="${worldStreamer.getLod0Url()}" alt="庄园全景地图" />
         <div class="mm-vp" style="left:${vpL}%;top:${vpT}%;width:${vpW}%;height:${vpH}%;"></div>
-        ${ZONES.map((z) => `<button class="mm-pin ${isZoneUnlocked(S, z.id) ? '' : 'lock'}" style="left:${z.center[0] * 100}%;top:${z.center[1] * 100}%;" data-tp="${z.id}">${z.short}${isZoneUnlocked(S, z.id) ? '' : '🔒'}</button>`).join('')}
+        ${ZONES.map((z) => {
+          const pin = z.pin ?? z.center;
+          return `<button class="mm-pin ${isZoneUnlocked(S, z.id) ? '' : 'lock'}" style="left:${pin[0] * 100}%;top:${pin[1] * 100}%;" data-tp="${z.id}">${z.short}${isZoneUnlocked(S, z.id) ? '' : '🔒'}</button>`;
+        }).join('')}
       </div>
       ${ZONES.map((z) => {
         const unl = isZoneUnlocked(S, z.id);
@@ -2370,19 +2487,23 @@ function renderModal() {
     document.getElementById('mm-box')!.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('[data-tp]')) return;
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      cam.tu = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
-      cam.tv = Math.max(0.12, Math.min(0.90, (e.clientY - rect.top) / rect.height));
-      clampCam();
+      cam.vu = 0;
+      cam.vv = 0;
+      cam.tu = Math.max(0.06, Math.min(0.94, (e.clientX - rect.left) / rect.width));
+      cam.tv = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height));
+      clampCam(false);
       closeModal();
     });
     m.querySelectorAll('[data-tp]').forEach(
       (b) =>
         ((b as HTMLElement).onclick = () => {
           const z = ZONES.find((x) => x.id === (b as HTMLElement).dataset.tp)!;
+          cam.vu = 0;
+          cam.vv = 0;
           cam.tu = z.center[0];
           cam.tv = z.center[1];
-          cam.tzoom = 0.20;
-          clampCam();
+          cam.tzoom = Math.max(cam.tzoom, 0.34);
+          clampCam(false);
           closeModal();
           toast(`已前往「${z.name}」`);
         }),
@@ -2687,10 +2808,10 @@ function renderModal() {
     wrap(
       '操作指南与设置',
       `
-      <div class="sr"><span>单指拖动</span><span>自由平移电影级 2.5D 庄园</span></div>
+      <div class="sr"><span>单指拖动 / 轻拂</span><span>全向惯性滑翔浏览全景庄园与山谷溪桥</span></div>
       <div class="sr"><span>双指捏合 / 滚轮</span><span>任意模式下无冲突平滑缩放</span></div>
-      <div class="sr"><span>点击空地 / 花卉</span><span>情境式清理、开垦、播种、移栽与采收</span></div>
-      <div class="sr"><span>种植工具栏</span><span>支持连续刷选、移栽与区域框选批量管理</span></div>
+      <div class="sr"><span>开垦筑畦</span><span>点按或连滑草坪，自动合并为木框沃土花畦</span></div>
+      <div class="sr"><span>种植工具栏</span><span>支持连续刷选、移栽、还原草坪与框选批量管理</span></div>
       <div class="sr"><span>长按花卉</span><span>拉近镜头并查看 4 维土壤生态与手记</span></div>
       <div style="display:flex;gap:8px;margin-top:6px;">
         <button class="sbtn" id="b-mu" style="flex:1">${audio.isMuted() ? '开启音效' : '静音'}</button>
@@ -2708,12 +2829,12 @@ function renderModal() {
       rebuildPlotSortCache();
       flushSave();
       closeModal();
-      toast('已开启全新荒地庄园存档');
+      toast('已开启全新庄园存档');
     };
   }
 }
 
-// ===== Main 60fps Loop + Frame Timing Telemetry =====
+// ===== Main 60fps Loop + Inertial Momentum Camera Glide =====
 let lastT = performance.now();
 let simAcc = 0;
 const frameDurations: number[] = [];
@@ -2727,8 +2848,23 @@ function frame(now: number) {
   if (frameDurations.length >= 120) frameDurations.shift();
   frameDurations.push(rawMs);
 
-  cam.u += (cam.tu - cam.u) * Math.min(1, dt * 10);
-  cam.v += (cam.tv - cam.v) * Math.min(1, dt * 10);
+  // Inertial momentum coasting after finger lift + smooth elastic spring-back at world bounds
+  if (!cam.dragging && (Math.abs(cam.vu) > 0.002 || Math.abs(cam.vv) > 0.002)) {
+    cam.tu += cam.vu * dt;
+    cam.tv += cam.vv * dt;
+    const decay = Math.exp(-5.4 * dt);
+    cam.vu *= decay;
+    cam.vv *= decay;
+    const { minU, maxU, minV, maxV } = getCamBounds(cam.tzoom);
+    if (cam.tu < minU || cam.tu > maxU) cam.vu *= 0.5;
+    if (cam.tv < minV || cam.tv > maxV) cam.vv *= 0.5;
+    clampCam(false);
+  } else if (!cam.dragging) {
+    clampCam(false);
+  }
+
+  cam.u += (cam.tu - cam.u) * Math.min(1, dt * 12);
+  cam.v += (cam.tv - cam.v) * Math.min(1, dt * 12);
   cam.zoom += (cam.tzoom - cam.zoom) * Math.min(1, dt * 10);
 
   simAcc += dt;
@@ -2773,17 +2909,24 @@ function frame(now: number) {
 // ===== Verification & Debug Inspection Bridge =====
 window.__cine = {
   getState: () => S,
+  getCam: () => ({ ...cam, bounds: getCamBounds(cam.tzoom), dims: getMapDims(cam.zoom) }),
   setCam: (u: number, v: number, z: number) => {
+    cam.vu = 0;
+    cam.vv = 0;
     cam.u = cam.tu = u;
     cam.v = cam.tv = v;
     cam.zoom = cam.tzoom = z;
-    clampCam();
+    clampCam(false);
   },
   selectPlot: (id: string) => {
     V.selectedPlotId = id;
     renderContextPill();
   },
   setTool,
+  setReclaimMode: (m: ReclaimSubMode) => {
+    V.reclaimMode = m;
+    renderBottomUI();
+  },
   openSheet,
   openModal,
   closeModal,
@@ -2794,6 +2937,11 @@ window.__cine = {
   },
   tillPlot: (id: string) => {
     const r = tillPlot(S, id);
+    if (r.ok) { playFxEvents(r.fx, { silentAudio: true }); flushSave(); renderTopHUD(); }
+    return r;
+  },
+  restoreMeadowPlot: (id: string) => {
+    const r = restoreMeadowPlot(S, id);
     if (r.ok) { playFxEvents(r.fx, { silentAudio: true }); flushSave(); renderTopHUD(); }
     return r;
   },
@@ -2851,6 +2999,7 @@ window.__cine = {
     return fx;
   },
   flushSave,
+  streamerStats: () => worldStreamer.stats(),
   assetReport: () =>
     Object.entries(IMGS).map(([k, im]) => ({
       key: k,
@@ -2862,7 +3011,13 @@ window.__cine = {
     const sorted = [...frameDurations].sort((a, b) => a - b);
     const p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0;
     const avg = sorted.length ? sorted.reduce((a, b) => a + b, 0) / sorted.length : 0;
-    return { samples: sorted.length, avgMs: +avg.toFixed(2), p95Ms: +p95.toFixed(2), activeParticles: actionParts.length };
+    return {
+      samples: sorted.length,
+      avgMs: +avg.toFixed(2),
+      p95Ms: +p95.toFixed(2),
+      activeParticles: actionParts.length,
+      streamer: worldStreamer.stats(),
+    };
   },
   stats: () => ({
     schemaVersion: S.schemaVersion,
@@ -2878,7 +3033,7 @@ window.__cine = {
   }),
 };
 
-clampCam();
+clampCam(false);
 renderTopHUD();
 renderRightOrbs();
 renderBottomUI();

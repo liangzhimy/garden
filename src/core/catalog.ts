@@ -6,7 +6,21 @@ import type {
   ZoneDef,
 } from './types';
 
-export const MAP_ASPECT = 1200 / 1140;
+export const MAP_ASPECT = 2400 / 2336;
+
+/** Exact sub-pixel placement of original 1200x1140 estate courtyard inside the 2400x2336 panoramic world */
+export const CORE_U0 = 598 / 2400;
+export const CORE_US = 1200 / 2400;
+export const CORE_V0 = 616 / 2336;
+export const CORE_VS = 1140 / 2336;
+
+export function coreUv(u: number, v: number): [number, number] {
+  return [+(CORE_U0 + u * CORE_US).toFixed(5), +(CORE_V0 + v * CORE_VS).toFixed(5)];
+}
+
+function coreQuad(q: [number, number][]): [number, number][] {
+  return q.map(([u, v]) => coreUv(u, v));
+}
 
 /** Complete CG asset keys (including V1.1 7-stage botanical lifecycle sprites) */
 export const ASSET_KEYS = [
@@ -318,15 +332,16 @@ export const BUILD_CATALOG: BuildCatalogDef[] = [
   },
 ];
 
-/** Sub-pixel aligned bilinear quads strictly inside estate_base.webp (1200x1140) */
+/** Sub-pixel aligned bilinear quads across the 2400x2336 panoramic estate */
 export const ZONES: ZoneDef[] = [
   {
     id: 'zone_main',
     name: '中央主花田',
     short: '中央主花田',
     sub: '40格向阳木框主床 · 全日照',
-    desc: '石径东侧最宽阔的木框主花床与东侧条床，光照充足，适合从开荒起步打造绣球、月季与向日葵花海。',
-    center: [0.605, 0.430],
+    desc: '石径东侧最宽阔的原生木框主花床与东侧条床，光照充足，适合打造绣球、月季与向日葵花海。',
+    center: coreUv(0.605, 0.430),
+    pin: [0.555, 0.482],
     lvl: 1,
     coins: 0,
     wood: 0,
@@ -335,17 +350,18 @@ export const ZONES: ZoneDef[] = [
     sunlight: 88,
     sunBand: 'full',
     quads: [
-      { id: 'bed_center', rows: 5, cols: 6, preTilled: true, quad: [[0.474, 0.351], [0.671, 0.351], [0.706, 0.506], [0.461, 0.506]] },
-      { id: 'bed_east_strip', rows: 5, cols: 2, preTilled: true, quad: [[0.680, 0.351], [0.748, 0.351], [0.796, 0.506], [0.715, 0.506]] },
+      { id: 'bed_center', rows: 5, cols: 6, preTilled: true, quad: coreQuad([[0.474, 0.351], [0.671, 0.351], [0.706, 0.506], [0.461, 0.506]]) },
+      { id: 'bed_east_strip', rows: 5, cols: 2, preTilled: true, quad: coreQuad([[0.680, 0.351], [0.748, 0.351], [0.796, 0.506], [0.715, 0.506]]) },
     ],
   },
   {
     id: 'zone_meadow_south',
-    name: '南侧向阳草坪',
+    name: '南侧向阳草坪与溪畔',
     short: '南侧草坪',
-    sub: '35格自由开垦草坪 · 全日照',
-    desc: '中央花床与木质手推车周围及栅栏外的向阳草坪，可自由清理翻土将荒草转化为大片花田。',
-    center: [0.660, 0.720],
+    sub: '55格自由开垦草甸 · 全日照',
+    desc: '从庭院木篱延伸至南溪木桥畔的辽阔向阳草甸，可自由除草平整并筑起连片木框花畦。',
+    center: coreUv(0.600, 0.760),
+    pin: [0.545, 0.705],
     lvl: 1,
     coins: 0,
     wood: 0,
@@ -354,9 +370,10 @@ export const ZONES: ZoneDef[] = [
     sunlight: 92,
     sunBand: 'full',
     quads: [
-      { id: 'meadow_south', rows: 3, cols: 5, preTilled: false, quad: [[0.525, 0.522], [0.865, 0.522], [0.920, 0.642], [0.465, 0.658]] },
-      { id: 'meadow_outer_se', rows: 3, cols: 5, preTilled: false, quad: [[0.452, 0.782], [0.955, 0.782], [0.968, 0.956], [0.445, 0.956]] },
-      { id: 'meadow_outer_sw', rows: 3, cols: 3, preTilled: false, quad: [[0.035, 0.782], [0.355, 0.782], [0.345, 0.956], [0.025, 0.956]] },
+      { id: 'meadow_south', rows: 3, cols: 5, preTilled: false, quad: coreQuad([[0.542, 0.530], [0.850, 0.530], [0.882, 0.640], [0.532, 0.642]]) },
+      { id: 'meadow_outer_se', rows: 3, cols: 5, preTilled: false, quad: coreQuad([[0.452, 0.782], [0.955, 0.782], [0.968, 0.956], [0.445, 0.956]]) },
+      { id: 'meadow_outer_sw', rows: 3, cols: 3, preTilled: false, quad: coreQuad([[0.035, 0.782], [0.355, 0.782], [0.345, 0.956], [0.025, 0.956]]) },
+      { id: 'meadow_brook_sw', rows: 4, cols: 5, preTilled: false, quad: [[0.145, 0.748], [0.415, 0.748], [0.445, 0.912], [0.115, 0.912]] },
     ],
   },
   {
@@ -365,7 +382,8 @@ export const ZONES: ZoneDef[] = [
     short: '西径花床',
     sub: '24格双列木框花床 · 半日照（扩建）',
     desc: '紧邻石屋小径与暖光路灯的两列狭长花床，受屋檐半荫庇护，最适合绣球、银莲花与月季。',
-    center: [0.295, 0.502],
+    center: coreUv(0.345, 0.535),
+    pin: [0.382, 0.575],
     lvl: 1,
     coins: 240,
     wood: 6,
@@ -374,8 +392,8 @@ export const ZONES: ZoneDef[] = [
     sunlight: 66,
     sunBand: 'partial',
     quads: [
-      { id: 'bed_left_outer', rows: 6, cols: 2, preTilled: true, quad: [[0.276, 0.350], [0.331, 0.350], [0.264, 0.656], [0.180, 0.656]] },
-      { id: 'bed_left_inner', rows: 6, cols: 2, preTilled: true, quad: [[0.339, 0.350], [0.404, 0.350], [0.362, 0.656], [0.273, 0.656]] },
+      { id: 'bed_left_outer', rows: 6, cols: 2, preTilled: true, quad: coreQuad([[0.276, 0.350], [0.331, 0.350], [0.264, 0.656], [0.180, 0.656]]) },
+      { id: 'bed_left_inner', rows: 6, cols: 2, preTilled: true, quad: coreQuad([[0.339, 0.350], [0.404, 0.350], [0.362, 0.656], [0.273, 0.656]]) },
     ],
   },
   {
@@ -384,7 +402,8 @@ export const ZONES: ZoneDef[] = [
     short: '樱树草甸',
     sub: '20格樱树林荫自由开垦区 · 散射光（扩建）',
     desc: '盛开粉樱树荫下的静谧野花草坡，柔和散射光与润泽微酸土壤，是晨露铃兰的理想栖地。',
-    center: [0.130, 0.490],
+    center: coreUv(0.065, 0.450),
+    pin: [0.235, 0.468],
     lvl: 2,
     coins: 480,
     wood: 10,
@@ -393,7 +412,26 @@ export const ZONES: ZoneDef[] = [
     sunlight: 42,
     sunBand: 'shade',
     quads: [
-      { id: 'meadow_west', rows: 5, cols: 4, preTilled: false, quad: [[0.018, 0.342], [0.252, 0.342], [0.158, 0.646], [0.014, 0.646]] },
+      { id: 'meadow_west', rows: 5, cols: 4, preTilled: false, quad: coreQuad([[0.018, 0.342], [0.252, 0.342], [0.158, 0.646], [0.014, 0.646]]) },
+    ],
+  },
+  {
+    id: 'zone_orchard_nw',
+    name: '西苑樱林牧坡',
+    short: '樱林牧坡',
+    sub: '15格石墙外开阔花坡 · 半日照（扩建）',
+    desc: '苔藓矮石墙与粉樱林北侧的开阔草坡，视野舒朗，适合成片栽植薰衣草与银莲花。',
+    center: [0.145, 0.235],
+    pin: [0.168, 0.238],
+    lvl: 2,
+    coins: 560,
+    wood: 10,
+    stone: 8,
+    bonus: 0.09,
+    sunlight: 70,
+    sunBand: 'partial',
+    quads: [
+      { id: 'meadow_orchard_nw', rows: 3, cols: 5, preTilled: false, quad: [[0.048, 0.192], [0.235, 0.192], [0.228, 0.278], [0.036, 0.278]] },
     ],
   },
   {
@@ -401,8 +439,9 @@ export const ZONES: ZoneDef[] = [
     name: '东侧微风坡地',
     short: '东侧坡地',
     sub: '20格开阔自然草坡 · 全日照（扩建）',
-    desc: '庄园东侧辽阔的无围栏向阳坡地，可连片自由开垦或建造石砌花坛、攀援花架。',
-    center: [0.885, 0.465],
+    desc: '庄园东侧木篱内的向阳缓坡，可连片自由开垦木框花畦或建造石砌花坛、攀援花架。',
+    center: coreUv(0.920, 0.465),
+    pin: [0.765, 0.492],
     lvl: 2,
     coins: 680,
     wood: 12,
@@ -411,7 +450,26 @@ export const ZONES: ZoneDef[] = [
     sunlight: 86,
     sunBand: 'full',
     quads: [
-      { id: 'meadow_east', rows: 5, cols: 4, preTilled: false, quad: [[0.768, 0.314], [0.976, 0.314], [0.986, 0.618], [0.818, 0.618]] },
+      { id: 'meadow_east', rows: 5, cols: 4, preTilled: false, quad: coreQuad([[0.768, 0.314], [0.976, 0.314], [0.986, 0.618], [0.818, 0.618]]) },
+    ],
+  },
+  {
+    id: 'zone_hillside_east',
+    name: '东麓暖阳草阶',
+    short: '东麓草阶',
+    sub: '20格远景向阳草甸 · 全日照（扩建）',
+    desc: '庄园东侧木篱外沐浴金色夕照的辽阔坡地，适合大面积连片规模化种植向日葵与郁金香。',
+    center: [0.855, 0.665],
+    pin: [0.848, 0.668],
+    lvl: 3,
+    coins: 820,
+    wood: 12,
+    stone: 10,
+    bonus: 0.10,
+    sunlight: 90,
+    sunBand: 'full',
+    quads: [
+      { id: 'meadow_hill_se', rows: 4, cols: 5, preTilled: false, quad: [[0.758, 0.592], [0.952, 0.592], [0.966, 0.748], [0.765, 0.748]] },
     ],
   },
   {
@@ -420,7 +478,8 @@ export const ZONES: ZoneDef[] = [
     short: '温室前床',
     sub: '10格暖阳迎宾花床 · 全日照（扩建）',
     desc: '维多利亚玻璃温室正前方的向阳小花床，采光绝佳，天然提升高星花品率。',
-    center: [0.722, 0.278],
+    center: coreUv(0.722, 0.278),
+    pin: [0.695, 0.402],
     lvl: 3,
     coins: 920,
     wood: 12,
@@ -429,7 +488,7 @@ export const ZONES: ZoneDef[] = [
     sunlight: 94,
     sunBand: 'full',
     quads: [
-      { id: 'bed_gh_front', rows: 2, cols: 5, preTilled: true, quad: [[0.622, 0.258], [0.814, 0.258], [0.829, 0.298], [0.627, 0.298]] },
+      { id: 'bed_gh_front', rows: 2, cols: 5, preTilled: true, quad: coreQuad([[0.622, 0.258], [0.814, 0.258], [0.829, 0.298], [0.627, 0.298]]) },
     ],
   },
   {
@@ -438,7 +497,8 @@ export const ZONES: ZoneDef[] = [
     short: '玻璃温室',
     sub: '12格四季恒温 · 生长 +35%（扩建）',
     desc: '复古金属框架与通透玻璃暖房，无视寒冬并加速 35% 生长，兼容全日照与散射光花卉。',
-    center: [0.700, 0.202],
+    center: coreUv(0.700, 0.202),
+    pin: [0.635, 0.318],
     lvl: 3,
     coins: 1200,
     wood: 14,
@@ -448,7 +508,7 @@ export const ZONES: ZoneDef[] = [
     sunBand: 'partial',
     gh: true,
     quads: [
-      { id: 'bed_gh_in', rows: 3, cols: 4, preTilled: true, quad: [[0.610, 0.166], [0.788, 0.166], [0.796, 0.238], [0.608, 0.238]] },
+      { id: 'bed_gh_in', rows: 3, cols: 4, preTilled: true, quad: coreQuad([[0.610, 0.166], [0.788, 0.166], [0.796, 0.238], [0.608, 0.238]]) },
     ],
   },
 ];
@@ -470,7 +530,7 @@ export function zonePlotCount(z: ZoneDef): number {
   for (const q of z.quads) {
     for (let r = 0; r < q.rows; r++) {
       for (let c = 0; c < q.cols; c++) {
-        if (q.id === 'meadow_south' && (r === 1 || r === 2) && c === 2) continue;
+        if (q.id === 'meadow_south' && (r === 1 || r === 2) && (c === 2 || c === 3)) continue;
         sum++;
       }
     }
