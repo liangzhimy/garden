@@ -42,16 +42,24 @@ export class WorldChunkStreamer {
   private readonly maxConcurrent = 3;
   private lastVisibleDrawn = 0;
 
+  private readonly lod0Url: string;
+
   constructor(basePath = '/assets/cine25d/world') {
-    this.loadLod0(`${basePath}/world_lod0.webp`);
+    const inlineAssets =
+      typeof window !== 'undefined'
+        ? (window as unknown as { __CINE_ASSETS__?: Record<string, string> }).__CINE_ASSETS__
+        : undefined;
+    this.lod0Url = inlineAssets?.world_lod0 || `${basePath}/world_lod0.webp`;
+    this.loadLod0(this.lod0Url);
 
     for (let r = 0; r < TILE_ROWS; r++) {
       for (let c = 0; c < TILE_COLS; c++) {
+        const inlineKey = `tile_${r}_${c}`;
         this.tiles.push({
           r,
           c,
           key: `${r}_${c}`,
-          url: `${basePath}/tile_${r}_${c}.webp`,
+          url: inlineAssets?.[inlineKey] || `${basePath}/tile_${r}_${c}.webp`,
           u0: c / TILE_COLS,
           v0: r / TILE_ROWS,
           u1: (c + 1) / TILE_COLS,
@@ -140,7 +148,8 @@ export class WorldChunkStreamer {
 
   private async fetchAndDecodeTile(tile: WorldTile): Promise<void> {
     try {
-      if (typeof fetch === 'function' && typeof createImageBitmap === 'function') {
+      const isDataUri = tile.url.startsWith('data:');
+      if (!isDataUri && typeof fetch === 'function' && typeof createImageBitmap === 'function') {
         const res = await fetch(tile.url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
@@ -152,9 +161,23 @@ export class WorldChunkStreamer {
           const im = new Image();
           im.decoding = 'async';
           im.onload = () => {
-            tile.source = im;
-            tile.status = 'ready';
-            resolve();
+            if (typeof createImageBitmap === 'function') {
+              createImageBitmap(im)
+                .then((bmp) => {
+                  tile.source = bmp;
+                  tile.status = 'ready';
+                  resolve();
+                })
+                .catch(() => {
+                  tile.source = im;
+                  tile.status = 'ready';
+                  resolve();
+                });
+            } else {
+              tile.source = im;
+              tile.status = 'ready';
+              resolve();
+            }
           };
           im.onerror = () => reject(new Error('Image load error'));
           im.src = tile.url;
@@ -216,7 +239,12 @@ export class WorldChunkStreamer {
   }
 
   public getLod0Url(): string {
-    return '/assets/cine25d/world/world_lod0.webp';
+    return this.lod0Url;
+  }
+
+  public getTileSource(r: number, c: number): CanvasImageSource | null {
+    const t = this.tiles[r * TILE_COLS + c];
+    return t && t.status === 'ready' ? t.source : null;
   }
 
   public stats(): StreamerStats {

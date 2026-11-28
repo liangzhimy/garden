@@ -26,6 +26,7 @@ function coreQuad(q: [number, number][]): [number, number][] {
 export const ASSET_KEYS = [
   'avatar',
   'estate_base',
+  'lights_atlas',
   'pl_anemone',
   'pl_anemone_v2',
   'pl_budding',
@@ -59,6 +60,7 @@ export const ASSET_KEYS = [
   'pr_bed_wood',
   'pr_fence_wood',
   'pr_lantern',
+  'pr_lantern_day',
   'pr_trellis_arch',
   'tex_cleared',
   'tex_cobble',

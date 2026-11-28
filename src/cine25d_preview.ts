@@ -13,6 +13,7 @@ import {
   drawPlotCornerBrackets,
   type ScreenPt,
 } from './cine25d/bedRenderer';
+import { LivingManorController } from './cine25d/livingWorld';
 import { WorldChunkStreamer } from './cine25d/worldStreamer';
 import {
   ASSET_KEYS,
@@ -58,6 +59,7 @@ import {
   buildOnPlot,
   clearWilderness,
   computePlotEcology,
+  DAY_DURATION_SEC,
   demolishOnPlot,
   describePlotStatus,
   executeBatchAction,
@@ -109,13 +111,36 @@ for (const [k, src] of Object.entries(ASSETS)) {
 
 const worldStreamer = new WorldChunkStreamer('/assets/cine25d/world');
 const audio = new GardenAudio();
+const livingWorld = new LivingManorController();
+
+function createSafeStorage() {
+  try {
+    const ls = window.localStorage;
+    const probe = '__flora_probe__';
+    ls.setItem(probe, '1');
+    ls.removeItem(probe);
+    return ls;
+  } catch {
+    const mem = new Map<string, string>();
+    return {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+      removeItem: (k: string) => {
+        mem.delete(k);
+      },
+    };
+  }
+}
+const safeStorage = createSafeStorage();
 
 // ===== Load Persistent State + Bounded Offline Catch-Up =====
-const loaded = loadGameState(localStorage, Date.now());
+const loaded = loadGameState(safeStorage, Date.now());
 let S: GameStateV5 = loaded.state;
 const offlineResult = applyOfflineProgress(S, Date.now());
 
-const saveScheduler = new SaveScheduler(localStorage, () => S);
+const saveScheduler = new SaveScheduler(safeStorage, () => S);
 saveScheduler.startPeriodic(15000);
 if (loaded.migratedFromLegacy || offlineResult.elapsedSec > 0) {
   saveScheduler.flushNow();
@@ -205,8 +230,8 @@ function clampCam(allowOverscroll = false) {
 }
 
 function resize() {
-  W = window.innerWidth;
-  H = window.innerHeight;
+  W = Math.max(320, window.innerWidth || document.documentElement.clientWidth || 390);
+  H = Math.max(480, window.innerHeight || document.documentElement.clientHeight || 780);
   dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
@@ -261,15 +286,6 @@ const sunMotes = Array.from({ length: 18 }, () => ({
   s: 1.0 + Math.random() * 1.8,
   p: Math.random() * 6.28,
 }));
-const cherryPetals = Array.from({ length: 14 }, () => ({
-  x: Math.random() * 440,
-  y: Math.random() * 900,
-  vx: 9 + Math.random() * 13,
-  vy: 13 + Math.random() * 17,
-  a: Math.random() * 6.28,
-  s: 2.0 + Math.random() * 1.8,
-}));
-const smokePuffs = Array.from({ length: 6 }, (_, i) => ({ phase: i / 6 }));
 
 const [bf1u, bf1v] = coreUv(0.44, 0.52);
 const [bf2u, bf2v] = coreUv(0.64, 0.58);
@@ -292,31 +308,7 @@ const actionParts: ActionParticle[] = [];
 const waterAnims = new Map<string, PlotAnim>();
 const stageAnims = new Map<string, PlotAnim>();
 const harvestFloats: HarvestFloat[] = [];
-
-const canopyCache: Record<string, HTMLCanvasElement> = {};
-function getCanopyPatch(id: string, cu0: number, cv0: number, cu1: number, cv1: number): HTMLCanvasElement | null {
-  if (canopyCache[id]) return canopyCache[id];
-  const bg = IMGS.estate_base;
-  if (!bg || !bg.complete || bg.naturalWidth === 0) return null;
-  const sw = bg.naturalWidth;
-  const sh = bg.naturalHeight;
-  const cw = Math.max(32, Math.round((cu1 - cu0) * sw));
-  const ch = Math.max(32, Math.round((cv1 - cv0) * sh));
-  const c = document.createElement('canvas');
-  c.width = cw;
-  c.height = ch;
-  const g = c.getContext('2d')!;
-  g.drawImage(bg, cu0 * sw, cv0 * sh, cw, ch, 0, 0, cw, ch);
-  g.globalCompositeOperation = 'destination-in';
-  const rad = g.createRadialGradient(cw * 0.5, ch * 0.48, Math.min(cw, ch) * 0.12, cw * 0.5, ch * 0.48, Math.min(cw, ch) * 0.48);
-  rad.addColorStop(0, 'rgba(0,0,0,0.92)');
-  rad.addColorStop(0.62, 'rgba(0,0,0,0.68)');
-  rad.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = rad;
-  g.fillRect(0, 0, cw, ch);
-  canopyCache[id] = c;
-  return c;
-}
+let currentRenderTime = 0;
 
 function spawnBurst(
   u: number,
@@ -606,12 +598,16 @@ function drawBotanicalSprite(
   restTilt = 0,
   anchorRatio?: number,
 ) {
-  const img = IMGS[imgKey];
-  if (!img || !img.complete || img.naturalWidth === 0) return;
+  const isLantern = imgKey === 'pr_lantern';
+  const lanLit = isLantern ? livingWorld.getPlayerLanternIntensity(S, currentRenderTime) : 0;
+  const baseImg = isLantern && IMGS.pr_lantern_day?.complete && IMGS.pr_lantern_day.naturalWidth > 0
+    ? IMGS.pr_lantern_day
+    : IMGS[imgKey];
+  if (!baseImg || !baseImg.complete || baseImg.naturalWidth === 0) return;
   const base = uvToScreen(u, v);
   if (base.x < -140 || base.x > W + 140 || base.y < -140 || base.y > H + 140) return;
 
-  const aspect = img.naturalWidth / img.naturalHeight;
+  const aspect = baseImg.naturalWidth / baseImg.naturalHeight;
   const h = span * sizeMult;
   const w = h * aspect;
 
@@ -625,42 +621,24 @@ function drawBotanicalSprite(
   if (flipX) ctx.scale(-1, 1);
 
   const yAnchor = anchorRatio ?? (isProp ? 0.88 : 0.86);
-  ctx.drawImage(img, -w * 0.5, -h * yAnchor, w, h);
+  ctx.drawImage(baseImg, -w * 0.5, -h * yAnchor, w, h);
+  if (isLantern && lanLit > 0.01 && IMGS.pr_lantern?.complete) {
+    ctx.globalAlpha = lanLit;
+    ctx.drawImage(IMGS.pr_lantern, -w * 0.5, -h * yAnchor, w, h);
+  }
   ctx.restore();
 
-  if (imgKey === 'pr_lantern') {
-    const g = ctx.createRadialGradient(base.x, base.y - h * 0.58, 1, base.x, base.y - h * 0.58, h * 0.65);
-    g.addColorStop(0, 'rgba(255, 224, 142, 0.45)');
-    g.addColorStop(1, 'rgba(255, 194, 92, 0)');
+  if (isLantern && lanLit > 0.01) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const g = ctx.createRadialGradient(base.x, base.y - h * 0.58, 1, base.x, base.y - h * 0.58, h * 0.72);
+    g.addColorStop(0, `rgba(255, 228, 150, ${(0.56 * lanLit).toFixed(3)})`);
+    g.addColorStop(0.5, `rgba(255, 196, 96, ${(0.24 * lanLit).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255, 180, 82, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(base.x, base.y - h * 0.58, h * 0.65, 0, Math.PI * 2);
+    ctx.arc(base.x, base.y - h * 0.58, h * 0.72, 0, Math.PI * 2);
     ctx.fill();
-  }
-}
-
-function drawSwayingCanopies(time: number) {
-  const canopies: [string, number, number, number, number, number][] = [
-    ['cherry', 0.004, 0.004, 0.460, 0.205, 0.014],
-    ['oak_r', 0.680, 0.004, 0.915, 0.140, 0.012],
-  ];
-  for (const [id, cu0, cv0, cu1, cv1, amp] of canopies) {
-    const patch = getCanopyPatch(id, cu0, cv0, cu1, cv1);
-    if (!patch) continue;
-    const [w0u, w0v] = coreUv(cu0, cv0);
-    const [w1u, w1v] = coreUv(cu1, cv1);
-    const p0 = uvToScreen(w0u, w0v);
-    const p1 = uvToScreen(w1u, w1v);
-    const pw = p1.x - p0.x;
-    const ph = p1.y - p0.y;
-    if (p0.x + pw < -20 || p0.x > W + 20 || p0.y + ph < -20 || p0.y > H + 20) continue;
-    const shear = Math.sin(time * 1.45 + cu0 * 5.2) * amp * (0.75 + 0.25 * Math.sin(time * 0.48));
-    const bob = Math.cos(time * 1.2 + cu0 * 4) * 0.7;
-    ctx.save();
-    ctx.translate(p0.x + pw * 0.5, p0.y + ph);
-    ctx.transform(1, 0, shear, 1, 0, bob);
-    ctx.globalAlpha = 0.70;
-    ctx.drawImage(patch, -pw * 0.5, -ph, pw, ph);
     ctx.restore();
   }
 }
@@ -734,8 +712,15 @@ function updateAndDrawInsects(time: number, dt: number, mw: number) {
       const dist = Math.hypot(du, dv);
       if (dist < 0.008) {
         b.pause = 1.4 + Math.random() * 2.2;
-        b.tu = 0.28 + Math.random() * 0.42;
-        b.tv = 0.42 + Math.random() * 0.36;
+        const blooms = sortedPlotsCache.filter((p) => p.plantStage === 'blooming' && isZoneUnlocked(S, p.zoneId));
+        if (blooms.length > 0 && Math.random() < 0.68) {
+          const target = blooms[Math.floor(Math.random() * blooms.length)];
+          b.tu = target.u + (Math.random() - 0.5) * 0.012;
+          b.tv = target.v + (Math.random() - 0.5) * 0.008;
+        } else {
+          b.tu = 0.28 + Math.random() * 0.42;
+          b.tv = 0.42 + Math.random() * 0.36;
+        }
       } else {
         const spd = 0.020;
         b.u += (du / dist) * spd * dt + Math.sin(time * 3.1 + b.wing) * 0.004 * dt;
@@ -813,29 +798,22 @@ function rebuildPlotSortCache() {
 }
 rebuildPlotSortCache();
 
-const LANTERN_GLOW_PTS = (
-  [
-    [0.453, 0.216, 0.016],
-    [0.408, 0.318, 0.012],
-    [0.262, 0.268, 0.011],
-    [0.153, 0.585, 0.013],
-    [0.715, 0.203, 0.028],
-  ] as [number, number, number][]
-).map(([cu, cv, r]) => {
-  const [wu, wv] = coreUv(cu, cv);
-  return [wu, wv, r] as [number, number, number];
-});
-
 function renderWorld(time: number, dt: number) {
+  currentRenderTime = time;
+  livingWorld.update(S, dt, time);
+
   ctx.fillStyle = '#1b2016';
   ctx.fillRect(0, 0, W, H);
   const { mw, mh } = getMapDims();
   const tl = uvToScreen(0, 0);
 
-  // LAYER 0: Progressive LOD0 + 4x4 Frustum-Culled Panoramic CG World Chunks
+  // LAYER 0: Progressive LOD0 + 4x4 Frustum-Culled Panoramic CG World Chunks + Living Terrain Pass
   worldStreamer.draw(ctx, tl.x, tl.y, mw, mh, W, H, cam.vu, cam.vv);
-  drawSwayingCanopies(time);
+  livingWorld.drawWaterAndRipples(ctx, S, time, mw, W, H, uvToScreen);
+  livingWorld.drawPanoramicCanopies(ctx, worldStreamer, time, W, H, uvToScreen);
   drawGlasshouseSheen(time, mw);
+  livingWorld.drawPreTintArchitecturalLights(ctx, IMGS.lights_atlas, S, time, W, H, uvToScreen);
+  livingWorld.drawCloudShadows(ctx, S, time, mw, mh, W, H, uvToScreen);
 
   // Compute visible UV frustum (+ generous padding for tall sunflowers/lanterns) for O(1) plot culling!
   const visU0 = cam.u - W / (2 * mw) - 0.055;
@@ -1034,9 +1012,9 @@ function renderWorld(time: number, dt: number) {
     const h4 = hash2(p.r, p.c, 4);
     const pts = plotScreenCorners(p);
     const span = plotSpanFromCorners(pts);
-    const wave = Math.sin(time * 1.9 - p.u * 14.0 - p.v * 8.0 + h1 * 1.6);
-    const gust = 0.72 + 0.28 * Math.sin(time * 0.62 - p.u * 6.0);
-    const sway = wave * gust * 0.040;
+    const valleyGust = livingWorld.sampleWind(p.u, p.v, time);
+    const flutter = Math.sin(time * 2.2 - p.u * 14.0 - p.v * 8.0 + h1 * 2.4);
+    const sway = (valleyGust * 0.68 + flutter * 0.32) * 0.042;
     const restTilt = (h4 - 0.5) * 0.11;
 
     if (p.built === 'bed_stone' || p.built === 'bed_wood') {
@@ -1143,9 +1121,11 @@ function renderWorld(time: number, dt: number) {
     }
   }
 
-  // LAYER 4: Living Ecosystem & Atmospheric Cinema Polish
+  // LAYER 4A: Daytime Ecosystem (Butterflies, Bees, Distant Valley Birds & Cherry Blossom Petals)
   updateAndDrawInsects(time, dt, mw);
+  livingWorld.drawDayBirdsAndPetals(ctx, S, time, mw, W, H, uvToScreen);
 
+  // LAYER 4B: Atmospheric Time-of-Day & Weather Color Grading
   if (S.tod === 'golden' && S.weather === 'sunny') {
     ctx.save();
     ctx.globalCompositeOperation = 'soft-light';
@@ -1164,50 +1144,19 @@ function renderWorld(time: number, dt: number) {
     }
     ctx.restore();
   } else if (S.tod === 'evening') {
-    ctx.fillStyle = 'rgba(16, 26, 46, 0.42)';
+    ctx.fillStyle = 'rgba(14, 24, 46, 0.44)';
     ctx.fillRect(0, 0, W, H);
   } else if (S.tod === 'morning') {
     ctx.fillStyle = 'rgba(202, 228, 234, 0.07)';
     ctx.fillRect(0, 0, W, H);
-  } else if (S.weather === 'rain') {
-    ctx.fillStyle = 'rgba(62, 80, 92, 0.16)';
+  }
+  if (S.weather === 'rain') {
+    ctx.fillStyle = S.tod === 'evening' ? 'rgba(30, 44, 62, 0.12)' : 'rgba(62, 80, 92, 0.16)';
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Wispy Cottage Chimney Smoke aligned to panoramic chimney
-  for (const sm of smokePuffs) {
-    const life = (time * 0.14 + sm.phase) % 1;
-    const [su, sv] = coreUv(
-      0.533 + life * 0.034 + Math.sin(time * 1.1 + sm.phase * 8) * 0.005,
-      0.036 - life * 0.068,
-    );
-    const sp = uvToScreen(su, sv);
-    if (sp.x < -80 || sp.x > W + 80 || sp.y < -80 || sp.y > H + 80) continue;
-    const rad = mw * (0.005 + life * 0.011);
-    const alpha = Math.sin(life * Math.PI) * 0.22;
-    const g = ctx.createRadialGradient(sp.x, sp.y, 1, sp.x, sp.y, rad);
-    g.addColorStop(0, `rgba(250, 246, 240, ${alpha})`);
-    g.addColorStop(1, 'rgba(250, 246, 240, 0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Warm Lantern & Window Halos
-  const glowMult = S.tod === 'evening' ? 1.30 : 0.24;
-  for (const [lu, lv, r] of LANTERN_GLOW_PTS) {
-    const lp = uvToScreen(lu, lv);
-    if (lp.x < -80 || lp.x > W + 80 || lp.y < -80 || lp.y > H + 80) continue;
-    const pulse = 0.93 + 0.07 * Math.sin(time * 2.8 + lu * 12);
-    const g = ctx.createRadialGradient(lp.x, lp.y, 1, lp.x, lp.y, mw * r * pulse);
-    g.addColorStop(0, `rgba(255, 224, 146, ${0.42 * glowMult})`);
-    g.addColorStop(1, 'rgba(255, 194, 92, 0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(lp.x, lp.y, mw * r * pulse, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // LAYER 4C: Post-Tint Emissive Warm Window/Lantern Radiance, Volumetric Chimney Smoke & Fireflies
+  livingWorld.drawPostTintNightAndSmoke(ctx, S, time, mw, mh, W, H, uvToScreen);
 
   // Harvested Flower/Seed Flight Animation
   for (let i = harvestFloats.length - 1; i >= 0; i--) {
@@ -1273,30 +1222,17 @@ function renderWorld(time: number, dt: number) {
       ctx.lineTo(rx - 5, ry + 16);
     }
     ctx.stroke();
-  }
-
-  for (const m of sunMotes) {
-    const mx = m.x * W + Math.sin(time * 0.6 + m.p) * 14;
-    const my = m.y * H + Math.cos(time * 0.5 + m.p) * 10;
-    const a = 0.14 + 0.32 * (0.5 + 0.5 * Math.sin(time * 2.0 + m.p));
-    ctx.fillStyle = `rgba(255, 242, 196, ${a})`;
-    ctx.beginPath();
-    ctx.arc(mx, my, m.s, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(252, 212, 224, 0.70)';
-  for (const cp of cherryPetals) {
-    cp.x += cp.vx * 0.016;
-    cp.y += cp.vy * 0.016;
-    cp.a += 0.028;
-    if (cp.y > H + 12) {
-      cp.y = -12;
-      cp.x = Math.random() * W;
+  } else if (S.tod !== 'evening') {
+    // Warm sunlit dust motes ONLY during clear daytime (never at night or in rain!)
+    for (const m of sunMotes) {
+      const mx = m.x * W + Math.sin(time * 0.6 + m.p) * 14;
+      const my = m.y * H + Math.cos(time * 0.5 + m.p) * 10;
+      const a = 0.12 + 0.28 * (0.5 + 0.5 * Math.sin(time * 2.0 + m.p));
+      ctx.fillStyle = `rgba(255, 242, 196, ${a})`;
+      ctx.beginPath();
+      ctx.arc(mx, my, m.s, 0, Math.PI * 2);
+      ctx.fill();
     }
-    if (cp.x > W + 12) cp.x = -12;
-    ctx.beginPath();
-    ctx.ellipse(cp.x, cp.y, cp.s, cp.s * 0.5, cp.a, 0, Math.PI * 2);
-    ctx.fill();
   }
 }
 
@@ -1446,6 +1382,23 @@ function renderMarquee(rect: BoxRect | null) {
   boxMarqueeEl.style.height = height + 'px';
 }
 
+function triggerLandmarkTapAtUv(u: number, v: number): boolean {
+  const hit = livingWorld.handleLandmarkTap(u, v, S, performance.now() * 0.001);
+  if (!hit.handled) return false;
+  if (hit.kind === 'water') {
+    spawnBurst(u, v, S.tod === 'evening' ? '#bfe2ff' : '#d8f4ff', 8, 'drop');
+    audio.playWaterRipple();
+  } else if (hit.kind === 'chimney') {
+    audio.playHearthPuff();
+  } else if (hit.kind === 'cottage') {
+    audio.playLampGlow();
+  } else if (hit.kind === 'cherry') {
+    audio.playPetalRustle();
+  }
+  if (hit.message) toast(hit.message);
+  return true;
+}
+
 const gesture = new GestureFSM({
   onPan: (dx, dy) => panBy(dx, dy),
   onPinchZoom: (dz) => {
@@ -1468,6 +1421,8 @@ const gesture = new GestureFSM({
       V.selectedPlotId = null;
       closeSheet();
       renderContextPill();
+      const { u, v } = screenToUv(x, y);
+      triggerLandmarkTapAtUv(u, v);
     } else if (!isZoneUnlocked(S, p.zoneId)) {
       toast('该区域尚未开放，已打开庄园地图');
       openModal('map');
@@ -1495,10 +1450,14 @@ const gesture = new GestureFSM({
     const p = pickPlot(x, y);
     if (p) {
       applyToolAt(p, true);
-    } else if (V.tool === 'sow') {
-      toast('请点击木框花床或已开垦的花畦播种');
-    } else if (V.tool === 'clear_till') {
-      toast('请点击向阳草坪区域进行开垦筑畦');
+    } else {
+      const { u, v } = screenToUv(x, y);
+      if (triggerLandmarkTapAtUv(u, v)) return;
+      if (V.tool === 'sow') {
+        toast('请点击木框花床或已开垦的花畦播种');
+      } else if (V.tool === 'clear_till') {
+        toast('请点击向阳草坪区域进行开垦筑畦');
+      }
     }
   },
   onBrushPoint: (x, y, isStart) => {
@@ -1628,6 +1587,7 @@ const IC = {
   bag: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9h11l1.2 10a2 2 0 0 1-2 2.2H7.3a2 2 0 0 1-2-2.2L6.5 9Z"/><path d="M9.2 9V7a2.8 2.8 0 0 1 5.6 0v2"/><path d="M10 13.5h4"/></svg>`,
   harvest: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9.5" r="2.1"/><path d="M12 4.2a2.2 2.2 0 0 1 2 3.3 2.2 2.2 0 0 1 2.1 3.2 2.2 2.2 0 0 1-2.4 3 2.2 2.2 0 0 1-3.4 0 2.2 2.2 0 0 1-2.4-3 2.2 2.2 0 0 1 2.1-3.2 2.2 2.2 0 0 1 2-3.3Z"/><path d="M12 14v6M9.5 18.5c1-.8 4-.8 5 0"/></svg>`,
   sun: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.5" fill="#f5c644" stroke="#ffe58e"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" stroke="#f5cb5c" stroke-linecap="round"/></svg>`,
+  moon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10Z" fill="rgba(246,222,152,0.32)" stroke="#f6e09e"/><path d="M17.5 5.5v2.4M16.3 6.7h2.4" stroke="#fff0b8" stroke-width="1.5"/></svg>`,
   rain: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-7A5 5 0 0 0 8 6.5a3.5 3.5 0 0 0-1.5 8Z"/><path d="M9 17.5l-1 2.5M13 17.5l-1 2.5M17 17.5l-1 2.5" stroke="#8ed4f0"/></svg>`,
   water: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 11h8v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-7Z"/><path d="M15 13l5-3.5M7 11a4 4 0 0 1 8 0"/></svg>`,
   fert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.5 7h7l2 4.5v6.5a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-6.5l2-4.5Z"/><path d="M12 15v-3M10.5 13.5h3"/></svg>`,
@@ -1700,7 +1660,7 @@ function renderTopHUD() {
         </div>
         <div style="position:relative;display:flex;justify-content:flex-end;">
           <button class="time-pill glass" id="b-time">
-            <span class="w-ico">${S.weather === 'rain' ? IC.rain : IC.sun}</span>
+            <span class="w-ico">${S.weather === 'rain' ? IC.rain : S.tod === 'evening' ? IC.moon : IC.sun}</span>
             <span class="t-meta"><span>${SEASON_TXT[S.season]} · 第${S.day}日</span><span class="t-temp">${temp}°C · ${S.weather === 'rain' ? '细雨' : TOD_TXT[S.tod]}</span></span>
           </button>
           ${V.timePopover
@@ -1759,7 +1719,22 @@ function renderTopHUD() {
   document.querySelectorAll('[data-td]').forEach(
     (b) =>
       ((b as HTMLElement).onclick = () => {
-        S.tod = (b as HTMLElement).dataset.td as GameStateV5['tod'];
+        const nextTod = (b as HTMLElement).dataset.td as GameStateV5['tod'];
+        S.tod = nextTod;
+        S.dayClockSec =
+          nextTod === 'morning'
+            ? DAY_DURATION_SEC * 0.05
+            : nextTod === 'noon'
+              ? DAY_DURATION_SEC * 0.28
+              : nextTod === 'golden'
+                ? DAY_DURATION_SEC * 0.56
+                : DAY_DURATION_SEC * 0.82;
+        if (nextTod === 'evening') {
+          audio.playLampGlow();
+          toast('夜幕轻垂，花房与小筑灯火渐次亮起');
+        } else {
+          audio.playTap();
+        }
         scheduleSave();
         renderTopHUD();
       }),
@@ -2824,7 +2799,7 @@ function renderModal() {
       renderModal();
     };
     document.getElementById('b-rs')!.onclick = () => {
-      localStorage.removeItem(SAVE_KEY);
+      safeStorage.removeItem(SAVE_KEY);
       S = createNewHomesteadState(Date.now());
       rebuildPlotSortCache();
       flushSave();
@@ -3000,6 +2975,25 @@ window.__cine = {
   },
   flushSave,
   streamerStats: () => worldStreamer.stats(),
+  livingStats: () => livingWorld.getStats(),
+  snapLighting: () => {
+    livingWorld.snapLightingToCurrentState(S);
+  },
+  setTodWeather: (tod: GameStateV5['tod'], weather: GameStateV5['weather']) => {
+    S.tod = tod;
+    S.weather = weather;
+    S.dayClockSec =
+      tod === 'morning'
+        ? DAY_DURATION_SEC * 0.05
+        : tod === 'noon'
+          ? DAY_DURATION_SEC * 0.28
+          : tod === 'golden'
+            ? DAY_DURATION_SEC * 0.56
+            : DAY_DURATION_SEC * 0.82;
+    renderTopHUD();
+    scheduleSave();
+  },
+  tapWorldUv: (u: number, v: number) => triggerLandmarkTapAtUv(u, v),
   assetReport: () =>
     Object.entries(IMGS).map(([k, im]) => ({
       key: k,

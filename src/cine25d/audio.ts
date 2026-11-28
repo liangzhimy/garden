@@ -223,4 +223,23 @@ export class GardenAudio {
   public playFanfare(): void {
     this.playTone([440, 554, 659, 880], 'triangle', 0.22, 0.048, 0.055);
   }
+
+  public playHearthPuff(): void {
+    this.playNoise(0.16, 360, 0.032);
+    this.playTone([262, 330, 392], 'sine', 0.14, 0.026, 0.045);
+  }
+
+  public playWaterRipple(): void {
+    this.playNoise(0.12, 1450, 0.024);
+    this.playTone([587, 880, 1175], 'sine', 0.11, 0.026, 0.04);
+  }
+
+  public playPetalRustle(): void {
+    this.playNoise(0.14, 2100, 0.022);
+    this.playTone([659, 784, 988], 'sine', 0.12, 0.022, 0.042);
+  }
+
+  public playLampGlow(): void {
+    this.playTone([392, 494, 587], 'triangle', 0.18, 0.024, 0.055);
+  }
 }
