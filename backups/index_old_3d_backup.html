@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#162018" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta
+      name="description"
+      content="《花屿手记 Flora Atelier》——可自由平移与三档缩放的连续3D花卉庄园手机端模拟经营游戏，支持主场景原地开垦、播种、浇水、批量操作、建造花圃、杂交育种与花艺创作。"
+    />
+    <link rel="manifest" href="/manifest.json" />
+    <title>花屿手记 · Flora Atelier — 3D 花卉庄园</title>
+  </head>
+  <body>
+    <main id="app" class="app-shell" aria-label="花屿手记 3D 花卉庄园">
+      <!-- 3D 连续庄园主画布 -->
+      <div id="canvas-stage" class="canvas-stage"></div>
+
+      <!-- 3D 空间浮标层（区域名、生长进度、地块气泡） -->
+      <div id="world-overlay" class="world-overlay" aria-hidden="true"></div>
+
+      <!-- 框选批量操作可视化层 -->
+      <div id="box-select-rect" class="box-select-rect hidden"></div>
+
+      <!-- 顶部状态栏 + 庄园目标 -->
+      <header id="hud-top" class="hud-top"></header>
+
+      <!-- 左侧/右侧快捷操作与镜头控制 -->
+      <aside id="hud-sides" class="hud-sides"></aside>
+
+      <!-- 地块原地上下文浮层（详情 / 播种 / 开垦 / 养护） -->
+      <div id="plot-radial-menu" class="plot-radial-menu hidden"></div>
+
+      <!-- 批量操作执行条（选定 N 块地） -->
+      <div id="batch-panel" class="batch-panel hidden"></div>
+
+      <!-- 近景摄影模式工具条 -->
+      <div id="photo-bar" class="photo-bar hidden"></div>
+
+      <!-- 底部交互区（二级工具栏 / 种子抽屉 / 建造栏 / 5大主导航） -->
+      <nav id="hud-bottom" class="hud-bottom" aria-label="庄园操作导航"></nav>
+
+      <!-- 植物详情半屏面板（不离开主场景） -->
+      <section id="plant-sheet" class="plant-sheet hidden" aria-label="植物详情"></section>
+
+      <!-- 独立系统弹窗（商店 / 育种 / 花艺 / 手记 / 地图 / 仓库 / 设置） -->
+      <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div id="modal-container" class="modal-container"></div>
+      </div>
+
+      <!-- 轻提示 Toast -->
+      <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
