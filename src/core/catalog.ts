@@ -1,0 +1,599 @@
+import type {
+  BuildCatalogDef,
+  PlantStage,
+  SpeciesDef,
+  SunlightBand,
+  ZoneDef,
+} from './types';
+
+export const MAP_ASPECT = 1200 / 1140;
+
+/** Complete CG asset keys (including V1.1 7-stage botanical lifecycle sprites) */
+export const ASSET_KEYS = [
+  'avatar',
+  'estate_base',
+  'pl_anemone',
+  'pl_anemone_v2',
+  'pl_budding',
+  'pl_cosmos',
+  'pl_cosmos_v2',
+  'pl_growing',
+  'pl_hybrid',
+  'pl_hydrangea',
+  'pl_hydrangea_v2',
+  'pl_hydrangea_pink',
+  'pl_hydrangea_pink_v2',
+  'pl_lavender',
+  'pl_lavender_v2',
+  'pl_lily',
+  'pl_lily_v2',
+  'pl_rose',
+  'pl_rose_v2',
+  'pl_rose_v3',
+  'pl_rose_v4',
+  'pl_rose_v5',
+  'pl_seed',
+  'pl_seedling',
+  'pl_seeding',
+  'pl_sprouting',
+  'pl_sunflower',
+  'pl_sunflower_v2',
+  'pl_tulip',
+  'pl_tulip_v2',
+  'pl_weeds',
+  'pr_bed_stone',
+  'pr_bed_wood',
+  'pr_fence_wood',
+  'pr_lantern',
+  'pr_trellis_arch',
+  'tex_cleared',
+  'tex_cobble',
+  'tex_tilled',
+] as const;
+
+export const PLANT_STAGE_LABELS: Record<PlantStage, string> = {
+  seed: '种子期',
+  sprouting: '发芽期',
+  seedling: '幼苗期',
+  growing: '生长期',
+  budding: '花苞期',
+  blooming: '盛花期',
+  seeding: '结种期',
+};
+
+export const SUN_BAND_LABELS: Record<SunlightBand, '全日照' | '半日照' | '散射光'> = {
+  full: '全日照',
+  partial: '半日照',
+  shade: '散射光',
+};
+
+export function sunlightToBand(sunlight: number): SunlightBand {
+  if (sunlight >= 75) return 'full';
+  if (sunlight >= 52) return 'partial';
+  return 'shade';
+}
+
+export const STAR_PRICE_MULTIPLIERS: readonly [number, number, number] = [1.0, 1.35, 1.8];
+
+/** Data-driven botanical species catalog with distinct growth curves, care & harvest modes */
+export const BASE_SPECIES: SpeciesDef[] = [
+  {
+    id: 'cosmos',
+    name: '白樱百合波斯菊',
+    latin: 'Cosmos & Lilium',
+    cat: 'annual',
+    sun: '全日照',
+    preferredSun: 'full',
+    preferredMoisture: [45, 82],
+    preferredPh: [6.2, 7.3],
+    seasonTxt: '5–10月（多季）',
+    dur: 18,
+    bloomToSeedSec: 26,
+    fertilityCost: 10,
+    harvestMode: 'single',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 14,
+    sellPrice: 36,
+    rarity: 1,
+    budHueDeg: -8,
+    desc: '象牙白与樱粉交织的浪漫田园花境，生长轻盈迅捷，最适合新手开荒起盘。',
+  },
+  {
+    id: 'lavender',
+    name: '狭叶薰衣草',
+    latin: 'Lavandula angustifolia',
+    cat: 'perennial',
+    sun: '全日照',
+    preferredSun: 'full',
+    preferredMoisture: [35, 72],
+    preferredPh: [6.5, 7.6],
+    seasonTxt: '5–9月（多季）',
+    dur: 24,
+    bloomToSeedSec: 32,
+    fertilityCost: 12,
+    harvestMode: 'perennial',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 20,
+    sellPrice: 44,
+    rarity: 1,
+    budHueDeg: 255,
+    desc: '蓝紫穗状花序随风轻摇，耐旱多年生，采收后保留根株持续复花。',
+  },
+  {
+    id: 'sunflower',
+    name: '梵高向日葵',
+    latin: 'Helianthus annuus',
+    cat: 'annual',
+    sun: '全日照',
+    preferredSun: 'full',
+    preferredMoisture: [50, 86],
+    preferredPh: [6.0, 7.4],
+    seasonTxt: '6–8月（夏季）',
+    dur: 26,
+    bloomToSeedSec: 28,
+    fertilityCost: 16,
+    harvestMode: 'single',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 4],
+    seedPrice: 22,
+    sellPrice: 58,
+    rarity: 1,
+    budHueDeg: 38,
+    desc: '温暖琥珀金花盘与深橄榄叶，喜强光与肥沃土壤，结种期花种丰产。',
+  },
+  {
+    id: 'tulip',
+    name: '柔雾郁金香',
+    latin: 'Tulipa gesneriana',
+    cat: 'bulb',
+    sun: '全日照',
+    preferredSun: 'full',
+    preferredMoisture: [52, 85],
+    preferredPh: [6.2, 7.2],
+    seasonTxt: '3–5月（春季）',
+    dur: 22,
+    bloomToSeedSec: 30,
+    fertilityCost: 14,
+    harvestMode: 'single',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 24,
+    sellPrice: 62,
+    rarity: 2,
+    budHueDeg: 14,
+    desc: '蜜桃与奶油渐层的优雅球根花，晨露下温润通透，利润率出色。',
+  },
+  {
+    id: 'rose',
+    name: '朱丽叶月季',
+    latin: 'Rosa × hybrida',
+    cat: 'shrub',
+    sun: '全日照',
+    preferredSun: 'full',
+    preferredMoisture: [55, 88],
+    preferredPh: [6.0, 7.0],
+    seasonTxt: '4–10月（多季）',
+    dur: 32,
+    bloomToSeedSec: 36,
+    fertilityCost: 16,
+    harvestMode: 'perennial',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 32,
+    sellPrice: 74,
+    rarity: 2,
+    budHueDeg: 4,
+    desc: '古典重瓣杏粉月季，暖阳下呈现柔和丝绒光泽，灌木多季复花。',
+  },
+  {
+    id: 'hydrangea',
+    name: '无尽夏绣球',
+    latin: 'Hydrangea macrophylla',
+    cat: 'shrub',
+    sun: '半日照',
+    preferredSun: 'partial',
+    preferredMoisture: [62, 96],
+    preferredPh: [5.4, 7.5],
+    seasonTxt: '6–9月（春夏）',
+    dur: 30,
+    bloomToSeedSec: 36,
+    fertilityCost: 15,
+    harvestMode: 'perennial',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 30,
+    sellPrice: 72,
+    rarity: 2,
+    budHueDeg: 205,
+    desc: '喜润泽半日照，随土壤 pH 自然变色：微酸呈雾蓝，微碱呈暮粉。',
+  },
+  {
+    id: 'anemone',
+    name: '墨蕊银莲花',
+    latin: 'Anemone coronaria',
+    cat: 'bulb',
+    sun: '半日照',
+    preferredSun: 'partial',
+    preferredMoisture: [56, 88],
+    preferredPh: [6.2, 7.2],
+    seasonTxt: '春秋冬季',
+    dur: 38,
+    bloomToSeedSec: 40,
+    fertilityCost: 18,
+    harvestMode: 'single',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 40,
+    sellPrice: 102,
+    rarity: 3,
+    budHueDeg: 225,
+    desc: '丝绒象牙花瓣包裹深蓝墨蕊，高级花艺主角花材，喜半日照沃土。',
+  },
+  {
+    id: 'lily',
+    name: '晨露铃兰',
+    latin: 'Convallaria majalis',
+    cat: 'perennial',
+    sun: '散射光',
+    preferredSun: 'shade',
+    preferredMoisture: [65, 95],
+    preferredPh: [5.6, 6.8],
+    seasonTxt: '4–6月（春季）',
+    dur: 42,
+    bloomToSeedSec: 44,
+    fertilityCost: 20,
+    harvestMode: 'perennial',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: 48,
+    sellPrice: 118,
+    rarity: 3,
+    budHueDeg: 92,
+    desc: '垂挂如风铃的洁白小花，偏爱樱树林荫的柔和散射光与微酸湿润土壤。',
+  },
+];
+
+export const BUILD_CATALOG: BuildCatalogDef[] = [
+  {
+    id: 'bed_stone',
+    name: '石砌花坛',
+    imgKey: 'pr_bed_stone',
+    cat: 'farm',
+    coins: 120,
+    wood: 0,
+    stone: 5,
+    desc: '苔藓乡村青石花台，落地自动整地并加速 +15%。',
+  },
+  {
+    id: 'trellis_arch',
+    name: '月季花架',
+    imgKey: 'pr_trellis_arch',
+    cat: 'farm',
+    coins: 150,
+    wood: 5,
+    stone: 1,
+    desc: '木质人字攀援花架，为花田增添立体层次与 +15% 增速。',
+  },
+  {
+    id: 'bed_wood',
+    name: '木质花箱',
+    imgKey: 'pr_bed_wood',
+    cat: 'farm',
+    coins: 90,
+    wood: 4,
+    stone: 0,
+    desc: '温润雪松矮木花箱，可点缀在任意草坪与庭院。',
+  },
+  {
+    id: 'fence_wood',
+    name: '木质围栏',
+    imgKey: 'pr_fence_wood',
+    cat: 'decor',
+    coins: 35,
+    wood: 2,
+    stone: 0,
+    desc: '自然风化乡村矮栏，自由围合花田并可随时拆除。',
+  },
+  {
+    id: 'path_cobble',
+    name: '青石小径',
+    imgKey: 'tex_cobble',
+    cat: 'decor',
+    coins: 30,
+    wood: 0,
+    stone: 2,
+    desc: '纤窄苔藓石板小路，与自然草地柔和衔接。',
+  },
+  {
+    id: 'lantern',
+    name: '暖光庭灯',
+    imgKey: 'pr_lantern',
+    cat: 'decor',
+    coins: 80,
+    wood: 1,
+    stone: 2,
+    desc: '复古黑铁庭院路灯，暖阳与夜色下散发琥珀柔光。',
+  },
+];
+
+/** Sub-pixel aligned bilinear quads strictly inside estate_base.webp (1200x1140) */
+export const ZONES: ZoneDef[] = [
+  {
+    id: 'zone_main',
+    name: '中央主花田',
+    short: '中央主花田',
+    sub: '40格向阳木框主床 · 全日照',
+    desc: '石径东侧最宽阔的木框主花床与东侧条床，光照充足，适合从开荒起步打造绣球、月季与向日葵花海。',
+    center: [0.605, 0.430],
+    lvl: 1,
+    coins: 0,
+    wood: 0,
+    stone: 0,
+    bonus: 0.05,
+    sunlight: 88,
+    sunBand: 'full',
+    quads: [
+      { id: 'bed_center', rows: 5, cols: 6, preTilled: true, quad: [[0.474, 0.351], [0.671, 0.351], [0.706, 0.506], [0.461, 0.506]] },
+      { id: 'bed_east_strip', rows: 5, cols: 2, preTilled: true, quad: [[0.680, 0.351], [0.748, 0.351], [0.796, 0.506], [0.715, 0.506]] },
+    ],
+  },
+  {
+    id: 'zone_meadow_south',
+    name: '南侧向阳草坪',
+    short: '南侧草坪',
+    sub: '35格自由开垦草坪 · 全日照',
+    desc: '中央花床与木质手推车周围及栅栏外的向阳草坪，可自由清理翻土将荒草转化为大片花田。',
+    center: [0.660, 0.720],
+    lvl: 1,
+    coins: 0,
+    wood: 0,
+    stone: 0,
+    bonus: 0.06,
+    sunlight: 92,
+    sunBand: 'full',
+    quads: [
+      { id: 'meadow_south', rows: 3, cols: 5, preTilled: false, quad: [[0.525, 0.522], [0.865, 0.522], [0.920, 0.642], [0.465, 0.658]] },
+      { id: 'meadow_outer_se', rows: 3, cols: 5, preTilled: false, quad: [[0.452, 0.782], [0.955, 0.782], [0.968, 0.956], [0.445, 0.956]] },
+      { id: 'meadow_outer_sw', rows: 3, cols: 3, preTilled: false, quad: [[0.035, 0.782], [0.355, 0.782], [0.345, 0.956], [0.025, 0.956]] },
+    ],
+  },
+  {
+    id: 'zone_left',
+    name: '西径长条花床',
+    short: '西径花床',
+    sub: '24格双列木框花床 · 半日照（扩建）',
+    desc: '紧邻石屋小径与暖光路灯的两列狭长花床，受屋檐半荫庇护，最适合绣球、银莲花与月季。',
+    center: [0.295, 0.502],
+    lvl: 1,
+    coins: 240,
+    wood: 6,
+    stone: 4,
+    bonus: 0.08,
+    sunlight: 66,
+    sunBand: 'partial',
+    quads: [
+      { id: 'bed_left_outer', rows: 6, cols: 2, preTilled: true, quad: [[0.276, 0.350], [0.331, 0.350], [0.264, 0.656], [0.180, 0.656]] },
+      { id: 'bed_left_inner', rows: 6, cols: 2, preTilled: true, quad: [[0.339, 0.350], [0.404, 0.350], [0.362, 0.656], [0.273, 0.656]] },
+    ],
+  },
+  {
+    id: 'zone_meadow_west',
+    name: '西翼樱树草甸',
+    short: '樱树草甸',
+    sub: '20格樱树林荫自由开垦区 · 散射光（扩建）',
+    desc: '盛开粉樱树荫下的静谧野花草坡，柔和散射光与润泽微酸土壤，是晨露铃兰的理想栖地。',
+    center: [0.130, 0.490],
+    lvl: 2,
+    coins: 480,
+    wood: 10,
+    stone: 8,
+    bonus: 0.10,
+    sunlight: 42,
+    sunBand: 'shade',
+    quads: [
+      { id: 'meadow_west', rows: 5, cols: 4, preTilled: false, quad: [[0.018, 0.342], [0.252, 0.342], [0.158, 0.646], [0.014, 0.646]] },
+    ],
+  },
+  {
+    id: 'zone_meadow_east',
+    name: '东侧微风坡地',
+    short: '东侧坡地',
+    sub: '20格开阔自然草坡 · 全日照（扩建）',
+    desc: '庄园东侧辽阔的无围栏向阳坡地，可连片自由开垦或建造石砌花坛、攀援花架。',
+    center: [0.885, 0.465],
+    lvl: 2,
+    coins: 680,
+    wood: 12,
+    stone: 10,
+    bonus: 0.08,
+    sunlight: 86,
+    sunBand: 'full',
+    quads: [
+      { id: 'meadow_east', rows: 5, cols: 4, preTilled: false, quad: [[0.768, 0.314], [0.976, 0.314], [0.986, 0.618], [0.818, 0.618]] },
+    ],
+  },
+  {
+    id: 'zone_gh_yard',
+    name: '温室门前花床',
+    short: '温室前床',
+    sub: '10格暖阳迎宾花床 · 全日照（扩建）',
+    desc: '维多利亚玻璃温室正前方的向阳小花床，采光绝佳，天然提升高星花品率。',
+    center: [0.722, 0.278],
+    lvl: 3,
+    coins: 920,
+    wood: 12,
+    stone: 12,
+    bonus: 0.12,
+    sunlight: 94,
+    sunBand: 'full',
+    quads: [
+      { id: 'bed_gh_front', rows: 2, cols: 5, preTilled: true, quad: [[0.622, 0.258], [0.814, 0.258], [0.829, 0.298], [0.627, 0.298]] },
+    ],
+  },
+  {
+    id: 'zone_gh',
+    name: '阳光玻璃温室',
+    short: '玻璃温室',
+    sub: '12格四季恒温 · 生长 +35%（扩建）',
+    desc: '复古金属框架与通透玻璃暖房，无视寒冬并加速 35% 生长，兼容全日照与散射光花卉。',
+    center: [0.700, 0.202],
+    lvl: 3,
+    coins: 1200,
+    wood: 14,
+    stone: 10,
+    bonus: 0.35,
+    sunlight: 76,
+    sunBand: 'partial',
+    gh: true,
+    quads: [
+      { id: 'bed_gh_in', rows: 3, cols: 4, preTilled: true, quad: [[0.610, 0.166], [0.788, 0.166], [0.796, 0.238], [0.608, 0.238]] },
+    ],
+  },
+];
+
+export const VARIANT_POOLS: Record<string, string[]> = {
+  rose: ['pl_rose', 'pl_rose_v2', 'pl_rose_v3', 'pl_rose_v4', 'pl_rose_v5'],
+  hydrangea_blue: ['pl_hydrangea', 'pl_hydrangea_v2'],
+  hydrangea_pink: ['pl_hydrangea_pink', 'pl_hydrangea_pink_v2'],
+  lavender: ['pl_lavender', 'pl_lavender_v2'],
+  sunflower: ['pl_sunflower', 'pl_sunflower_v2'],
+  tulip: ['pl_tulip', 'pl_tulip_v2'],
+  cosmos: ['pl_cosmos', 'pl_cosmos_v2'],
+  anemone: ['pl_anemone', 'pl_anemone_v2'],
+  lily: ['pl_lily', 'pl_lily_v2'],
+};
+
+export function zonePlotCount(z: ZoneDef): number {
+  let sum = 0;
+  for (const q of z.quads) {
+    for (let r = 0; r < q.rows; r++) {
+      for (let c = 0; c < q.cols; c++) {
+        if (q.id === 'meadow_south' && (r === 1 || r === 2) && c === 2) continue;
+        sum++;
+      }
+    }
+  }
+  return sum;
+}
+
+export function getZoneDef(zoneId: string): ZoneDef | undefined {
+  return ZONES.find((z) => z.id === zoneId);
+}
+
+export function bilerp(q: [number, number][], s: number, t: number): [number, number] {
+  const [tl, tr, br, bl] = q;
+  const tx = tl[0] + (tr[0] - tl[0]) * s;
+  const ty = tl[1] + (tr[1] - tl[1]) * s;
+  const bx = bl[0] + (br[0] - bl[0]) * s;
+  const by = bl[1] + (br[1] - bl[1]) * s;
+  return [tx + (bx - tx) * t, ty + (by - ty) * t];
+}
+
+export function pointInQuad(px: number, py: number, pts: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0];
+    const yi = pts[i][1];
+    const xj = pts[j][0];
+    const yj = pts[j][1];
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+export function hash2(a: number, b: number, salt = 0): number {
+  const n = Math.sin(a * 127.1 + b * 311.7 + salt * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+export function speciesSpriteKey(
+  sp: SpeciesDef | null,
+  ph = 6.8,
+  variantSeed?: number,
+): string {
+  if (!sp) return 'pl_seedling';
+  if (sp.isHybrid) return 'pl_hybrid';
+  const poolKey =
+    sp.id === 'hydrangea' ? (ph > 6.9 ? 'hydrangea_pink' : 'hydrangea_blue') : sp.id;
+  const pool = VARIANT_POOLS[poolKey];
+  if (!pool || pool.length === 0) return 'pl_' + sp.id;
+  if (variantSeed === undefined) return pool[0];
+  const idx = Math.abs(Math.floor(variantSeed * pool.length)) % pool.length;
+  return pool[idx];
+}
+
+export function makeHybridSpecies(a: SpeciesDef, b: SpeciesDef): SpeciesDef {
+  const key = [a.id, b.id].sort().join('__');
+  const named: Record<string, { name: string; latin: string; price: number; desc: string }> = {
+    hydrangea__rose: {
+      name: '星雾绯红绣球',
+      latin: "Hydrangea × 'Starlight Mist'",
+      price: 178,
+      desc: '绣球球形与月季绯粉渐层交融，暖阳下宛如落霞星雾。',
+    },
+    rose__sunflower: {
+      name: '落日琥珀月季',
+      latin: "Rosa × 'Amber Sunset'",
+      price: 152,
+      desc: '向日葵琥珀金光融入古典月季花瓣，温润沉静。',
+    },
+    lavender__lily: {
+      name: '月影银铃穗',
+      latin: "Lavandula × 'Lunar Bell'",
+      price: 192,
+      desc: '银白铃状小花缀满花穗，柔和散发晚风香气。',
+    },
+  };
+  const n = named[key];
+  if (n) {
+    return {
+      id: `hyb_${key}`,
+      name: n.name,
+      latin: n.latin,
+      cat: 'hybrid',
+      sun: a.sun,
+      preferredSun: a.preferredSun,
+      preferredMoisture: [52, 88],
+      preferredPh: [6.0, 7.2],
+      seasonTxt: '多季常开',
+      dur: 30,
+      bloomToSeedSec: 36,
+      fertilityCost: 16,
+      harvestMode: 'perennial',
+      baseFlowerYield: 1,
+      seedHarvestYield: [2, 3],
+      seedPrice: Math.round(n.price * 0.45),
+      sellPrice: n.price,
+      rarity: 4,
+      desc: n.desc,
+      isHybrid: true,
+    };
+  }
+  const price = Math.round((a.sellPrice + b.sellPrice) * 1.15);
+  return {
+    id: `hyb_${key}`,
+    name: `${a.name.slice(0, 2)}雾影${b.name.slice(-2)}`,
+    latin: `${a.latin.split(' ')[0]} × ${b.latin.split(' ')[0].toLowerCase()}`,
+    cat: 'hybrid',
+    sun: a.sun,
+    preferredSun: a.preferredSun,
+    preferredMoisture: [50, 86],
+    preferredPh: [6.0, 7.2],
+    seasonTxt: '多季杂交',
+    dur: 28,
+    bloomToSeedSec: 34,
+    fertilityCost: 15,
+    harvestMode: 'perennial',
+    baseFlowerYield: 1,
+    seedHarvestYield: [2, 3],
+    seedPrice: Math.round(price * 0.45),
+    sellPrice: price,
+    rarity: 3,
+    desc: `由「${a.name}」与「${b.name}」杂交培育的限定双色新品。`,
+    isHybrid: true,
+  };
+}
