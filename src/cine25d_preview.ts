@@ -15,10 +15,13 @@ import {
 } from './cine25d/bedRenderer';
 import { LivingManorController } from './cine25d/livingWorld';
 import { WorldChunkStreamer } from './cine25d/worldStreamer';
+import { BALANCE } from './core/balance';
 import {
   ASSET_KEYS,
   BUILD_CATALOG,
+  COLOR_VARIANT_DEFS,
   coreUv,
+  FLOWER_TRAIT_DEFS,
   hash2,
   makeHybridSpecies,
   MAP_ASPECT,
@@ -32,6 +35,7 @@ import {
 } from './core/catalog';
 import {
   breedHybrid,
+  buyCatalystWithPetals,
   buySeedPack,
   buySupply,
   canClaimStarterRescue,
@@ -41,8 +45,13 @@ import {
   fulfillOrder,
   getFlowerUnitPrice,
   sellAllHarvested,
+  sellBouquet,
   sellHarvestedFlower,
+  submitSeasonFlowerShow,
+  unlockBlueprintWithPetals,
+  unlockGardenerAssistant,
   unlockZone,
+  upgradeToolTier,
 } from './core/economy';
 import { type BoxRect, GestureFSM } from './core/gestureFsm';
 import {
@@ -55,23 +64,30 @@ import {
   adjustSoilPh,
   advanceNextDay,
   allSpecies,
+  applyCatalyst,
   applyOfflineProgress,
   buildOnPlot,
   clearWilderness,
   computePlotEcology,
+  computeScenicScore,
   DAY_DURATION_SEC,
   demolishOnPlot,
   describePlotStatus,
   executeBatchAction,
   fertilizePlot,
   getEffectiveSunlight,
+  getSeasonShowCountdown,
   getSpecies,
+  getWeatherForecast,
   harvestPlot,
+  isPlotPlantableBuilding,
+  isSpeciesInSeason,
   isZoneUnlocked,
   nextExpForLevel,
   pollinatePlot,
   prunePlot,
   restoreMeadowPlot,
+  sowMutantSeed,
   sowPlot,
   tickSimulation,
   tillPlot,
@@ -84,6 +100,7 @@ import type {
   BuiltKind,
   FxEvent,
   GameStateV5,
+  OfflineReport,
   PlotCell,
   ReclaimSubMode,
   SpeciesDef,
@@ -164,6 +181,7 @@ const V = {
   tool: null as ActiveTool,
   reclaimMode: 'reclaim' as ReclaimSubMode,
   seedId: 'cosmos',
+  mutantSeedKey: null as string | null,
   buildId: 'bed_stone' as BuiltKind,
   buildRot: 0,
   selectedPlotId: null as string | null,
@@ -172,15 +190,20 @@ const V = {
   batchIds: new Set<string>(),
   sheetPlotId: null as string | null,
   sheetTab: 'growth' as 'growth' | 'care' | 'log',
-  modal: null as null | 'map' | 'shop' | 'breed' | 'florist' | 'journal' | 'warehouse' | 'settings',
+  modal: null as null | 'map' | 'shop' | 'petals' | 'morning' | 'breed' | 'florist' | 'journal' | 'warehouse' | 'settings',
+  morningReport: null as OfflineReport | null,
   questExpanded: false,
   timePopover: false,
   morePopover: false,
   photoMode: false,
+  photoFilter: null as null | 'morning' | 'golden' | 'evening',
   breedA: null as string | null,
   breedB: null as string | null,
   bqDraft: [] as string[],
 };
+
+let dispCoins = S.res.coins;
+let dispPetals = S.res.petals;
 
 // Default camera frames the beloved central cottage & flowerbeds at zoom=0.28,
 // while providing ~700px horizontal & ~450px vertical silky panning in ALL 4 directions!
@@ -352,6 +375,54 @@ function spawnBurst(
   }
 }
 
+interface PraiseConfetti {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vrot: number;
+  life: number;
+  max: number;
+  color: string;
+  size: number;
+}
+const praiseConfetti: PraiseConfetti[] = [];
+
+function spawnPraiseConfetti(count = 26) {
+  const palette = ['#fae29c', '#f5b8ca', '#b8e08e', '#fff6dc', '#a9d8f2'];
+  for (let i = 0; i < count; i++) {
+    const angle = -Math.PI * (0.15 + Math.random() * 0.7);
+    const spd = 110 + Math.random() * 190;
+    praiseConfetti.push({
+      x: W * 0.5 + (Math.random() - 0.5) * 90,
+      y: 128 + (Math.random() - 0.5) * 20,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd - 40,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 10,
+      life: 0,
+      max: 1.15 + Math.random() * 0.55,
+      color: palette[i % palette.length],
+      size: 4.5 + Math.random() * 3.5,
+    });
+  }
+}
+
+function showPraise(title: string, sub = '', confettiCount = 24) {
+  const layer = document.getElementById('praise-layer');
+  if (!layer) return;
+  const el = document.createElement('div');
+  el.className = 'praise-card';
+  el.innerHTML = `<div class="praise-title">${title}</div>${sub ? `<div class="praise-sub">${sub}</div>` : ''}`;
+  layer.innerHTML = '';
+  layer.appendChild(el);
+  if (confettiCount > 0) spawnPraiseConfetti(confettiCount);
+  setTimeout(() => {
+    if (el.parentElement === layer) el.remove();
+  }, 2450);
+}
+
 function toast(msg: string, err = false) {
   const stack = document.getElementById('toasts');
   if (!stack) return;
@@ -365,7 +436,14 @@ function toast(msg: string, err = false) {
 
 function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?: number }) {
   const silent = opts?.silentAudio ?? false;
+  const swipeIdx = opts?.swipeIndex ?? 0;
   let audioPlayed = false;
+
+  const harvestEvCount = fx.filter((e) => e.kind === 'harvest_flower' || e.kind === 'harvest_seed').length;
+  if (!silent && harvestEvCount > 1) {
+    audio.playHarvestCascade(harvestEvCount);
+    audioPlayed = true;
+  }
 
   for (const ev of fx) {
     if (ev.kind === 'clear') {
@@ -379,7 +457,7 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
       spawnBurst(ev.u, ev.v, '#6b472b', 10, 'dot');
       spawnBurst(ev.u, ev.v, '#9e734d', 4, 'dot');
       if (!silent && !audioPlayed) {
-        audio.playTill();
+        audio.playTill(swipeIdx);
         audioPlayed = true;
       }
     } else if (ev.kind === 'restore_grass') {
@@ -393,7 +471,7 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
       spawnBurst(ev.u, ev.v, '#e8cf8e', 6, 'seed');
       spawnBurst(ev.u, ev.v, '#745032', 5, 'dot');
       if (!silent && !audioPlayed) {
-        audio.playSow(opts?.swipeIndex ?? 0);
+        audio.playSow(swipeIdx);
         audioPlayed = true;
       }
     } else if (ev.kind === 'sprout') {
@@ -407,7 +485,7 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
       waterAnims.set(ev.plotId, { t: 0, dur: 0.90, u: ev.u, v: ev.v });
       spawnBurst(ev.u, ev.v, '#98daf2', 12, 'drop');
       if (!silent && !audioPlayed) {
-        audio.playWater();
+        audio.playWater(swipeIdx);
         audioPlayed = true;
       }
     } else if (ev.kind === 'fertilize') {
@@ -417,9 +495,16 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
         audioPlayed = true;
       }
     } else if (ev.kind === 'ph') {
-      spawnBurst(ev.u, ev.v, ev.dir === 'acid' ? '#8ec8f2' : '#f2a8c2', 10, 'dot');
+      spawnBurst(ev.u, ev.v, ev.dir === 'acid' ? '#8ec8f2' : '#f2a8c2', 12, 'dot');
       if (!silent && !audioPlayed) {
         audio.playFertilize();
+        audioPlayed = true;
+      }
+    } else if (ev.kind === 'catalyst') {
+      spawnBurst(ev.u, ev.v, '#d2a8ff', 12, 'petal');
+      spawnBurst(ev.u, ev.v, '#ffe694', 8, 'dot');
+      if (!silent && !audioPlayed) {
+        audio.playBloom();
         audioPlayed = true;
       }
     } else if (ev.kind === 'prune') {
@@ -444,23 +529,31 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
       }
     } else if (ev.kind === 'seeding') {
       stageAnims.set(ev.plotId, { t: 0, dur: 0.85, u: ev.u, v: ev.v, kind: 'seeding' });
-      spawnBurst(ev.u, ev.v, '#f5d47a', 8, 'seed');
+      spawnBurst(ev.u, ev.v, ev.mutated ? '#d8b4ff' : '#f5d47a', ev.mutated ? 14 : 8, 'seed');
+      if (ev.mutated && !silent) {
+        toast('✦ 花田诞生了稀有变异花苞！采收结种即可收录图鉴');
+      }
     } else if (ev.kind === 'harvest_flower') {
       const sp = getSpecies(S, ev.speciesId);
       const p = S.plots[ev.plotId];
       const imgKey = speciesSpriteKey(sp, ev.ph, p ? hash2(p.r, p.c, 9) : 0);
+      const starMark = ev.stars === 3 ? ' ★★★' : ev.stars === 2 ? ' ★★' : '';
+      const traitTxt = ev.traitLabel ? ` ${ev.traitLabel}` : '';
       harvestFloats.push({
         u: ev.u,
         v: ev.v,
         imgKey,
-        label: `+${ev.qty} ${sp?.name ?? '鲜花'}`,
+        label: `+${ev.qty} ${sp?.name ?? '鲜花'}${starMark}${traitTxt}`,
         t: 0,
-        dur: 1.05,
+        dur: 1.18,
       });
-      spawnBurst(ev.u, ev.v, '#f4c6d2', 10, 'petal');
-      spawnBurst(ev.u, ev.v, '#f8df8e', 5, 'dot');
+      spawnBurst(ev.u, ev.v, '#f4c6d2', ev.stars === 3 ? 14 : 10, 'petal');
+      spawnBurst(ev.u, ev.v, '#f8df8e', ev.stars === 3 ? 10 : 5, 'dot');
+      if (ev.stars === 3 && !silent) {
+        showPraise(`★★★ 极品${sp?.name ?? '鲜花'}${traitTxt}！`, `高星花品 ×${ev.qty} 已入花篮，售价大幅提升`, 18);
+      }
       if (!silent && !audioPlayed) {
-        audio.playHarvest();
+        audio.playHarvest(swipeIdx, ev.stars);
         audioPlayed = true;
       }
     } else if (ev.kind === 'harvest_seed') {
@@ -469,15 +562,29 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
         u: ev.u,
         v: ev.v,
         imgKey: 'pl_seeding',
-        label: `+${ev.qty} ${sp?.name ?? ''}种`,
+        label: ev.mutantLabel ? `★ ${ev.mutantLabel}种` : `+${ev.qty} ${sp?.name ?? ''}种`,
         t: 0,
-        dur: 1.05,
+        dur: 1.25,
       });
-      spawnBurst(ev.u, ev.v, '#f0d07a', 10, 'seed');
-      if (!silent && !audioPlayed) {
-        audio.playHarvest();
+      spawnBurst(ev.u, ev.v, ev.mutantLabel ? '#d6b0ff' : '#f0d07a', ev.mutantLabel ? 16 : 10, 'seed');
+      if (ev.firstDiscovery && ev.mutantLabel && !silent) {
+        showPraise(`✦ 新变异图鉴收录 · ${ev.mutantLabel} ✦`, `获赠 +${BALANCE.genetics.firstDiscoveryPetals} 花瓣！可在播种栏种下它`, 34);
+        audio.playFanfare();
+        audioPlayed = true;
+      } else if (!silent && !audioPlayed) {
+        audio.playHarvest(swipeIdx, ev.mutantLabel ? 3 : 1);
         audioPlayed = true;
       }
+    } else if (ev.kind === 'honey') {
+      harvestFloats.push({
+        u: ev.u,
+        v: ev.v,
+        imgKey: 'pr_bed_stone',
+        label: `🍯 百花蜜 +${ev.coins}金`,
+        t: 0,
+        dur: 1.2,
+      });
+      spawnBurst(ev.u, ev.v, '#f6cf66', 8, 'dot');
     } else if (ev.kind === 'transplant') {
       stageAnims.set(ev.toPlotId, { t: 0, dur: 0.65, u: ev.u, v: ev.v, kind: 'sprout' });
       spawnBurst(ev.u, ev.v, '#745032', 9, 'dot');
@@ -504,13 +611,19 @@ function playFxEvents(fx: FxEvent[], opts?: { silentAudio?: boolean; swipeIndex?
         audioPlayed = true;
       }
     } else if (ev.kind === 'unlock') {
-      if (!silent && !audioPlayed) {
-        audio.playFanfare();
-        audioPlayed = true;
+      const z = ZONES.find((x) => x.id === ev.zoneId);
+      if (!silent) {
+        showPraise(`庄园新境开放 · ${z?.short ?? ''}`, '更多沃土与独特微气候等你探索', 32);
+        if (!audioPlayed) {
+          audio.playFanfare();
+          audioPlayed = true;
+        }
       }
     } else if (ev.kind === 'level_up') {
-      toast(`庄园升级至 Lv.${ev.level}！获赠 120 金币 + 12 花瓣`);
-      if (!silent) audio.playFanfare();
+      if (!silent) {
+        showPraise(`✦ 庄园升至 Lv.${ev.level} ✦`, '获赠 +120 金币 · +12 花瓣', 34);
+        audio.playFanfare();
+      }
     }
   }
 }
@@ -597,6 +710,7 @@ function drawBotanicalSprite(
   isProp = false,
   restTilt = 0,
   anchorRatio?: number,
+  cssFilter?: string,
 ) {
   const isLantern = imgKey === 'pr_lantern';
   const lanLit = isLantern ? livingWorld.getPlayerLanternIntensity(S, currentRenderTime) : 0;
@@ -615,6 +729,9 @@ function drawBotanicalSprite(
   ctx.drawImage(sh, base.x - w * 0.52, base.y - h * 0.24, w * 1.18, h * 0.56);
 
   ctx.save();
+  if (cssFilter && cssFilter !== 'none') {
+    ctx.filter = cssFilter;
+  }
   ctx.translate(base.x, base.y + h * 0.11);
   if (restTilt !== 0) ctx.rotate(restTilt);
   if (sway !== 0) ctx.transform(1, 0, sway, 1, 0, 0);
@@ -641,6 +758,95 @@ function drawBotanicalSprite(
     ctx.fill();
     ctx.restore();
   }
+}
+
+/** Procedural 2.5D art for P1 3x3 automation facilities (bronze sprinkler, cedar beehive, oak composter) */
+function drawAutoFacility(kind: 'sprinkler' | 'beehive' | 'composter', u: number, v: number, span: number, time: number) {
+  const base = uvToScreen(u, v);
+  if (base.x < -120 || base.x > W + 120 || base.y < -120 || base.y > H + 120) return;
+  const sh = getShadowSprite();
+  ctx.drawImage(sh, base.x - span * 0.52, base.y - span * 0.2, span * 1.04, span * 0.48);
+
+  ctx.save();
+  ctx.translate(base.x, base.y);
+  const s = span * 0.46;
+
+  if (kind === 'sprinkler') {
+    // Bronze garden pedestal & rotating brass spray nozzle + animated mist droplets
+    ctx.fillStyle = '#5c4d3a';
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.14, s * 0.46, s * 0.22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#9c7d48';
+    ctx.fillRect(-s * 0.12, -s * 0.82, s * 0.24, s * 0.96);
+    ctx.fillStyle = '#dcb86c';
+    ctx.beginPath();
+    ctx.arc(0, -s * 0.84, s * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    // Animated twin water mist arcs
+    const ang = time * 3.8;
+    ctx.strokeStyle = 'rgba(154, 226, 252, 0.72)';
+    ctx.lineWidth = 1.6;
+    for (const dir of [-1, 1]) {
+      const reach = s * (0.95 + 0.22 * Math.sin(ang + dir));
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.84);
+      ctx.quadraticCurveTo(dir * reach * 0.65, -s * 1.26, dir * reach, -s * 0.25);
+      ctx.stroke();
+    }
+  } else if (kind === 'beehive') {
+    // Warm cedar stacked honeybee hive + tiny orbiting honeybees
+    ctx.fillStyle = '#7c562c';
+    ctx.fillRect(-s * 0.46, -s * 0.76, s * 0.92, s * 0.88);
+    ctx.fillStyle = '#c89b4a';
+    ctx.fillRect(-s * 0.42, -s * 0.72, s * 0.84, s * 0.24);
+    ctx.fillRect(-s * 0.42, -s * 0.42, s * 0.84, s * 0.24);
+    ctx.fillStyle = '#4e351a';
+    ctx.beginPath();
+    ctx.arc(0, -s * 0.08, s * 0.14, Math.PI, 0);
+    ctx.fill();
+    // Pitched roof
+    ctx.fillStyle = '#5e4324';
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.58, -s * 0.72);
+    ctx.lineTo(0, -s * 1.12);
+    ctx.lineTo(s * 0.58, -s * 0.72);
+    ctx.closePath();
+    ctx.fill();
+    // 2 tiny orbiting bees
+    for (let bi = 0; bi < 2; bi++) {
+      const a = time * 3.2 + bi * 3.14;
+      const bx = Math.cos(a) * s * 0.85;
+      const by = -s * 0.65 + Math.sin(a * 2) * s * 0.25;
+      ctx.fillStyle = '#f6cc46';
+      ctx.beginPath();
+      ctx.ellipse(bx, by, 2.6, 1.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Oak slatted composter bin + rich organic soil + subtle vitality leaf
+    ctx.fillStyle = '#624428';
+    ctx.fillRect(-s * 0.52, -s * 0.68, s * 1.04, s * 0.80);
+    ctx.strokeStyle = '#9a7448';
+    ctx.lineWidth = 1.4;
+    for (let row = 0; row < 3; row++) {
+      const ry = -s * 0.58 + row * s * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.48, ry);
+      ctx.lineTo(s * 0.48, ry);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#3d2816';
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.66, s * 0.48, s * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const glow = 0.5 + 0.5 * Math.sin(time * 2.4);
+    ctx.fillStyle = `rgba(164, 224, 122, ${(0.55 + 0.35 * glow).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(0, -s * 0.84 - glow * 2, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 const GH_ROOF_POLY = ([[0.602, 0.092], [0.786, 0.092], [0.802, 0.146], [0.596, 0.146]] as [number, number][]).map(
@@ -983,6 +1189,30 @@ function renderWorld(time: number, dt: number) {
           drawScreenPoly(pts, 'rgba(156, 214, 122, 0.22)', 'rgba(222, 248, 192, 0.72)', 1.1);
         }
       } else if (V.tool === 'build') {
+        const hoverPlot = V.hoveredPlotId ? S.plots[V.hoveredPlotId] : null;
+        const buildDef = BUILD_CATALOG.find((b) => b.id === V.buildId);
+        const inRadius =
+          hoverPlot &&
+          buildDef?.radius &&
+          p.zoneId === hoverPlot.zoneId &&
+          Math.abs(p.r - hoverPlot.r) <= buildDef.radius &&
+          Math.abs(p.c - hoverPlot.c) <= buildDef.radius &&
+          p.id !== hoverPlot.id;
+        if (inRadius) {
+          const fillCol =
+            V.buildId === 'sprinkler'
+              ? 'rgba(136, 212, 246, 0.24)'
+              : V.buildId === 'beehive'
+                ? 'rgba(248, 216, 120, 0.24)'
+                : V.buildId === 'composter'
+                  ? 'rgba(164, 218, 126, 0.24)'
+                  : 'rgba(255, 224, 148, 0.24)';
+          const strokeCol =
+            V.buildId === 'sprinkler'
+              ? 'rgba(168, 232, 255, 0.72)'
+              : 'rgba(255, 234, 168, 0.72)';
+          drawScreenPoly(pts, fillCol, strokeCol, 1.05);
+        }
         if (p.built || p.speciesId) continue;
         drawPlotCornerBrackets(
           ctx,
@@ -1097,20 +1327,128 @@ function renderWorld(time: number, dt: number) {
         const key = speciesSpriteKey(sp, p.ph, variantSeed);
         const tallBonus = p.speciesId === 'sunflower' ? 1.40 : p.speciesId === 'lavender' ? 1.34 : 1.24;
         const sc = tallBonus * (0.84 + h2 * 0.30) * popScale;
-        drawBotanicalSprite(key, p.u + jitterU, p.v + jitterV, span, sc, sway, h3 > 0.5, false, restTilt);
+        const colorDef = p.colorVariant ? COLOR_VARIANT_DEFS[p.colorVariant] : COLOR_VARIANT_DEFS.natural;
+        drawBotanicalSprite(
+          key,
+          p.u + jitterU,
+          p.v + jitterV,
+          span,
+          sc,
+          sway,
+          h3 > 0.5,
+          false,
+          restTilt,
+          undefined,
+          colorDef.filter,
+        );
+
+        // Bioluminescent nocturnal_glow trait aura (gorgeous even in photo mode!)
+        if (p.trait === 'nocturnal_glow') {
+          const bp = uvToScreen(p.u + jitterU, p.v + jitterV);
+          const nightBoost = S.tod === 'evening' || V.photoFilter === 'evening' ? 0.58 : 0.28;
+          const pulse = 0.78 + 0.22 * Math.sin(time * 2.4 + h1 * 6);
+          ctx.save();
+          const ng = ctx.createRadialGradient(bp.x, bp.y - span * 0.35, 2, bp.x, bp.y - span * 0.35, span * 0.72);
+          ng.addColorStop(0, `rgba(176, 228, 255, ${(nightBoost * pulse).toFixed(3)})`);
+          ng.addColorStop(1, 'rgba(176, 228, 255, 0)');
+          ctx.fillStyle = ng;
+          ctx.beginPath();
+          ctx.arc(bp.x, bp.y - span * 0.35, span * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // At-a-glance world readability (hidden in photo mode for clean postcards)
+        if (!V.photoMode) {
+          const bp = uvToScreen(p.u + jitterU, p.v + jitterV);
+          const bob = Math.sin(time * 2.6 + h1 * 6.28) * 2.5;
+          const topY = bp.y - span * sc * 0.72 + bob;
+          if (p.stars === 3 || (p.colorVariant && p.colorVariant !== 'natural')) {
+            // 3★ Premium or Mutant Golden/Variant Dewdrop Aura + 3 Twinkling 4-Point Stars
+            const pulse = 0.65 + 0.35 * Math.sin(time * 3.4 + h1 * 5);
+            ctx.save();
+            const g3 = ctx.createRadialGradient(bp.x, bp.y - span * 0.35, 2, bp.x, bp.y - span * 0.35, span * 0.58);
+            g3.addColorStop(0, colorDef.glow);
+            g3.addColorStop(1, 'rgba(255, 232, 146, 0)');
+            ctx.fillStyle = g3;
+            ctx.beginPath();
+            ctx.arc(bp.x, bp.y - span * 0.35, span * 0.58, 0, Math.PI * 2);
+            ctx.fill();
+            for (let si = 0; si < 3; si++) {
+              const ang = time * 1.1 + si * 2.09 + h2 * 6;
+              const sx = bp.x + Math.cos(ang) * span * 0.28;
+              const sy = topY + 6 + Math.sin(ang * 1.3) * 5;
+              const sr = (3.2 + Math.sin(time * 4.5 + si * 2) * 1.1) * Math.max(0.75, Math.min(1.2, span / 48));
+              ctx.fillStyle = `rgba(255, 245, 198, ${(0.75 + 0.25 * pulse).toFixed(2)})`;
+              ctx.beginPath();
+              ctx.moveTo(sx, sy - sr);
+              ctx.quadraticCurveTo(sx, sy, sx + sr * 0.8, sy);
+              ctx.quadraticCurveTo(sx, sy, sx, sy + sr);
+              ctx.quadraticCurveTo(sx, sy, sx - sr * 0.8, sy);
+              ctx.quadraticCurveTo(sx, sy, sx, sy - sr);
+              ctx.fill();
+            }
+            ctx.restore();
+          } else {
+            // Gentle floating ivory-gold ready-to-harvest shimmer dot
+            const a = 0.45 + 0.42 * Math.sin(time * 2.8 + h1 * 6.28);
+            ctx.save();
+            ctx.fillStyle = `rgba(255, 244, 200, ${a.toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(bp.x, topY, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255, 234, 158, ${(a * 0.55).toFixed(2)})`;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(bp.x, topY, 5.2, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
       } else if (p.plantStage === 'seeding') {
         const sc = 1.16 * (0.88 + h2 * 0.24) * popScale;
         drawBotanicalSprite('pl_seeding', p.u + jitterU, p.v + jitterV, span, sc, sway * 0.9, h3 > 0.5, false, restTilt * 0.8);
         const bp = uvToScreen(p.u + jitterU, p.v - 0.011);
         const pulse = 0.5 + 0.5 * Math.sin(time * 3.0 + h1 * 6);
+        const hasMut = Boolean(p.pendingMutation);
         ctx.save();
-        const gg = ctx.createRadialGradient(bp.x, bp.y, 1, bp.x, bp.y, span * 0.45);
-        gg.addColorStop(0, `rgba(255, 232, 152, ${(0.28 * pulse).toFixed(3)})`);
+        const gg = ctx.createRadialGradient(bp.x, bp.y, 1, bp.x, bp.y, span * (hasMut ? 0.62 : 0.45));
+        gg.addColorStop(
+          0,
+          hasMut
+            ? `rgba(218, 174, 255, ${(0.48 * pulse).toFixed(3)})`
+            : `rgba(255, 232, 152, ${(0.28 * pulse).toFixed(3)})`,
+        );
         gg.addColorStop(1, 'rgba(255, 232, 152, 0)');
         ctx.fillStyle = gg;
         ctx.beginPath();
-        ctx.arc(bp.x, bp.y, span * 0.45, 0, Math.PI * 2);
+        ctx.arc(bp.x, bp.y, span * (hasMut ? 0.62 : 0.45), 0, Math.PI * 2);
         ctx.fill();
+        if (hasMut && !V.photoMode) {
+          ctx.font = '700 12px -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#fff2be';
+          ctx.fillText('★变异', bp.x, bp.y - span * 0.44 - pulse * 3);
+        }
+        ctx.restore();
+      }
+
+      // Thirsty plant subtle water droplet indicator when moisture < 30%
+      if (!V.photoMode && p.moisture < 30 && p.plantStage !== 'seeding') {
+        const dp = uvToScreen(p.u + jitterU, p.v + jitterV);
+        const pulse = 0.55 + 0.45 * Math.sin(time * 3.8 + h1 * 4);
+        const dy = dp.y - span * 0.62 - Math.sin(time * 3.2 + h2 * 4) * 2;
+        ctx.save();
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = '#8ad8f8';
+        ctx.strokeStyle = 'rgba(20, 44, 62, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(dp.x, dy - 6.5);
+        ctx.quadraticCurveTo(dp.x + 5, dy - 0.5, dp.x, dy + 3.2);
+        ctx.quadraticCurveTo(dp.x - 5, dy - 0.5, dp.x, dy - 6.5);
+        ctx.fill();
+        ctx.stroke();
         ctx.restore();
       }
     }
@@ -1118,6 +1456,8 @@ function renderWorld(time: number, dt: number) {
     if (p.built === 'fence_wood' || p.built === 'trellis_arch' || p.built === 'lantern') {
       const pm = p.built === 'lantern' ? 1.85 : p.built === 'trellis_arch' ? 1.66 : 1.15;
       drawBotanicalSprite('pr_' + p.built, p.u, p.v + 0.002, span, pm, 0, p.builtRot % 2 === 1, true);
+    } else if (p.built === 'sprinkler' || p.built === 'beehive' || p.built === 'composter') {
+      drawAutoFacility(p.built, p.u, p.v + 0.002, span, time);
     }
   }
 
@@ -1126,7 +1466,8 @@ function renderWorld(time: number, dt: number) {
   livingWorld.drawDayBirdsAndPetals(ctx, S, time, mw, W, H, uvToScreen);
 
   // LAYER 4B: Atmospheric Time-of-Day & Weather Color Grading
-  if (S.tod === 'golden' && S.weather === 'sunny') {
+  const activeTod = V.photoMode && V.photoFilter ? V.photoFilter : S.tod;
+  if (activeTod === 'golden' && S.weather === 'sunny') {
     ctx.save();
     ctx.globalCompositeOperation = 'soft-light';
     const sunBreath = 0.85 + 0.15 * Math.sin(time * 0.35);
@@ -1143,10 +1484,10 @@ function renderWorld(time: number, dt: number) {
       ctx.fill();
     }
     ctx.restore();
-  } else if (S.tod === 'evening') {
+  } else if (activeTod === 'evening') {
     ctx.fillStyle = 'rgba(14, 24, 46, 0.44)';
     ctx.fillRect(0, 0, W, H);
-  } else if (S.tod === 'morning') {
+  } else if (activeTod === 'morning') {
     ctx.fillStyle = 'rgba(202, 228, 234, 0.07)';
     ctx.fillRect(0, 0, W, H);
   }
@@ -1234,6 +1575,30 @@ function renderWorld(time: number, dt: number) {
       ctx.fill();
     }
   }
+
+  // Celebratory Praise Confetti Petals (Sakurai #095)
+  for (let i = praiseConfetti.length - 1; i >= 0; i--) {
+    const c = praiseConfetti[i];
+    c.life += dt;
+    if (c.life >= c.max) {
+      praiseConfetti.splice(i, 1);
+      continue;
+    }
+    c.vy += 320 * dt;
+    c.vx *= Math.exp(-1.4 * dt);
+    c.x += c.vx * dt;
+    c.y += c.vy * dt;
+    c.rot += c.vrot * dt;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - c.life / c.max);
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.rot);
+    ctx.fillStyle = c.color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, c.size, c.size * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 // ===== Hit-Testing, Inertial Pan Physics & GestureFSM =====
@@ -1320,7 +1685,14 @@ function applyToolAt(p: PlotCell, isTap: boolean) {
 
   let res;
   if (V.tool === 'sow') {
-    res = sowPlot(S, p.id, V.seedId);
+    if (V.mutantSeedKey) {
+      res = sowMutantSeed(S, p.id, V.mutantSeedKey);
+      if (!S.mutantSeeds.some((m) => m.key === V.mutantSeedKey && m.count > 0)) {
+        V.mutantSeedKey = null;
+      }
+    } else {
+      res = sowPlot(S, p.id, V.seedId);
+    }
   } else if (V.tool === 'water') {
     res = waterPlot(S, p.id);
   } else if (V.tool === 'fertilize') {
@@ -1485,6 +1857,9 @@ const gesture = new GestureFSM({
       toast(`${verb}完成：共整理 ${swipeActionCount} 块土地`);
     } else if (V.tool === 'water' && swipeActionCount > 1) {
       toast(`连续浇水完成：共浇润 ${swipeActionCount} 块土地`);
+    } else if (V.tool === 'harvest' && swipeActionCount >= 3) {
+      showPraise(`✦ 一划丰收 ×${swipeActionCount} ✦`, '鲜花已入右侧「花篮」，可一键售出或包扎花束', 20);
+      audio.playPraise();
     }
     swipeActionCount = 0;
     V.hoveredPlotId = null;
@@ -1612,7 +1987,13 @@ function renderTopHUD() {
   const r = S.res;
   const expPct = Math.min(100, Math.round((r.exp / nextExpForLevel(r.level)) * 100));
   const pendingQ = S.quests.filter((q) => !q.done);
+  const readyCount = pendingQ.filter((q) => (S.stats[q.m] || 0) >= q.t).length;
   const temp = S.season === 'summer' ? 28 : S.season === 'winter' ? 6 : S.season === 'autumn' ? 18 : 22;
+  const scenic = computeScenicScore(S);
+  const forecast = getWeatherForecast(S, 3);
+  const showInfo = getSeasonShowCountdown(S);
+
+  const visibleQuests = V.questExpanded ? pendingQ.slice(0, 4) : pendingQ.slice(0, 1);
 
   document.getElementById('hud-top')!.innerHTML = `
     <div class="top-row">
@@ -1621,60 +2002,70 @@ function renderTopHUD() {
           <img class="av" src="${ASSETS.avatar}" alt="庄园主" />
           <div class="prof-meta">
             <div class="prof-title">花屿手记</div>
-            <div class="prof-sub">Flora Atelier</div>
+            <div class="prof-sub">景致 ${scenic}</div>
             <div class="prof-lvl-row">
               <span>Lv.${r.level}</span>
               <span class="exp-bar"><span class="exp-fill" style="width:${expPct}%"></span></span>
             </div>
           </div>
         </div>
-        <div class="quest-pill glass ${V.questExpanded ? 'open' : ''}">
+        <div class="quest-pill glass ${V.questExpanded ? 'open' : ''} ${readyCount > 0 ? 'has-ready' : ''}">
           <button class="q-toggle" id="b-qtog">
             <span class="q-ico">${IC.sprout}</span>
-            <span>庄园目标</span>
+            <span>${readyCount > 0 ? `可领奖 (${readyCount})` : '庄园指引'}</span>
             <span class="q-arr">${V.questExpanded ? '⌄' : '›'}</span>
           </button>
-          ${V.questExpanded
-            ? pendingQ.length
-              ? pendingQ
-                  .slice(0, 4)
-                  .map((q) => {
-                    const prog = Math.min(q.t, S.stats[q.m] || 0);
-                    const ready = prog >= q.t;
-                    return `<button class="q-item ${ready ? 'ready' : ''}" data-q="${q.id}">
+          ${visibleQuests.length
+            ? visibleQuests
+                .map((q) => {
+                  const prog = Math.min(q.t, S.stats[q.m] || 0);
+                  const pct = Math.min(100, Math.round((prog / Math.max(1, q.t)) * 100));
+                  const ready = prog >= q.t;
+                  return `<button class="q-item ${ready ? 'ready' : ''}" data-q="${q.id}" style="flex-direction:column;align-items:stretch;gap:2px;">
+                    <div style="display:flex;align-items:center;gap:5px;width:100%;">
                       <span class="q-chk">${ready ? '✓' : ''}</span>
                       <span class="q-name">${q.title}</span>
-                      <span class="q-val">${ready ? '领奖' : `(${prog}/${q.t})`}</span>
-                    </button>`;
-                  })
-                  .join('')
-              : `<div class="q-done">全部阶段目标已达成</div>`
-            : ''}
+                      <span class="q-val">${ready ? '领奖' : `${prog}/${q.t}`}</span>
+                    </div>
+                    <div class="q-progress"><span class="q-progress-fill" style="width:${pct}%"></span></div>
+                    <div class="q-reward-hint">奖励 +${q.coins}金 +${q.petals}瓣</div>
+                  </button>`;
+                })
+                .join('')
+            : `<div class="q-done">全部指引已达成，自由经营花屿！</div>`}
         </div>
       </div>
 
       <div class="top-right">
         <div class="cur-row">
-          <button class="cur-pill glass" id="b-coins"><span class="coin-dot"></span><span>${r.coins.toLocaleString()}</span><span class="plus">+</span></button>
-          <button class="cur-pill glass" id="b-petals"><span class="petal-dot"></span><span>${r.petals}</span><span class="plus">+</span></button>
+          <button class="cur-pill glass" id="b-coins"><span class="coin-dot"></span><span id="coin-val">${Math.round(dispCoins).toLocaleString()}</span><span class="plus">+</span></button>
+          <button class="cur-pill glass" id="b-petals"><span class="petal-dot"></span><span id="petal-val">${Math.round(dispPetals)}</span><span class="plus">+</span></button>
         </div>
         <div style="position:relative;display:flex;justify-content:flex-end;">
           <button class="time-pill glass" id="b-time">
             <span class="w-ico">${S.weather === 'rain' ? IC.rain : S.tod === 'evening' ? IC.moon : IC.sun}</span>
-            <span class="t-meta"><span>${SEASON_TXT[S.season]} · 第${S.day}日</span><span class="t-temp">${temp}°C · ${S.weather === 'rain' ? '细雨' : TOD_TXT[S.tod]}</span></span>
+            <span class="t-meta"><span>${SEASON_TXT[S.season]} · 第${S.day}日</span><span class="t-temp">${temp}°C · ${forecast[0]?.label ?? (S.weather === 'rain' ? '细雨' : TOD_TXT[S.tod])}</span></span>
           </button>
           ${V.timePopover
             ? `
             <div class="time-pop glass">
-              <div class="tp-row"><span class="tp-lb">流速</span><div class="tp-seg">${([1, 2, 4] as const)
-                .map((n) => `<button class="tp-b ${S.scale === n ? 'on' : ''}" data-sc="${n}">${n}×</button>`)
-                .join('')}</div></div>
-              <div class="tp-row"><span class="tp-lb">光影</span><div class="tp-seg">${(['morning', 'golden', 'evening'] as const)
-                .map((t) => `<button class="tp-b ${S.tod === t ? 'on' : ''}" data-td="${t}">${t === 'golden' ? '暖阳' : TOD_TXT[t]}</button>`)
-                .join('')}</div></div>
-              <div class="tp-row">
-                <button class="tp-b" id="b-weath" style="flex:1">${S.weather === 'rain' ? '切换晴天' : '切换细雨'}</button>
-                <button class="tp-b on" id="b-nextday" style="flex:1">进入下一天</button>
+              <div style="font-size:11.5px;font-weight:600;color:var(--gold);">花屿气象预报</div>
+              <div class="forecast-list">
+                ${forecast
+                  .map(
+                    (f, idx) => `<div class="fc-row ${idx === 0 ? 'today' : ''}">
+                    <div>
+                      <div class="fc-day">${idx === 0 ? '今日' : idx === 1 ? '明日' : '后日'} · <span class="fc-lbl">${f.label}</span></div>
+                      <div class="fc-hint">${f.hint}</div>
+                    </div>
+                    <span class="w-ico" style="width:18px;height:18px;">${f.weather === 'rain' ? IC.rain : IC.sun}</span>
+                  </div>`,
+                  )
+                  .join('')}
+              </div>
+              <div class="show-banner">
+                <span>${SEASON_TXT[showInfo.season]}季花展</span>
+                <strong>${showInfo.isShowWindow ? '筹备窗口中！' : `还剩 ${showInfo.daysRemaining} 日`}</strong>
               </div>
             </div>
           `
@@ -1690,7 +2081,7 @@ function renderTopHUD() {
     renderTopHUD();
   };
   document.getElementById('b-coins')!.onclick = () => openModal('shop');
-  document.getElementById('b-petals')!.onclick = () => openModal('shop');
+  document.getElementById('b-petals')!.onclick = () => openModal('petals');
   document.getElementById('b-time')!.onclick = () => {
     V.timePopover = !V.timePopover;
     renderTopHUD();
@@ -1699,84 +2090,43 @@ function renderTopHUD() {
     (b) =>
       ((b as HTMLElement).onclick = () => {
         const res = claimQuest(S, (b as HTMLElement).dataset.q!);
-        if (!res.ok) return;
-        playFxEvents(res.fx);
-        toast(res.message);
-        scheduleSave();
-        renderTopHUD();
-      }),
-  );
-  document.querySelectorAll('[data-sc]').forEach(
-    (b) =>
-      ((b as HTMLElement).onclick = () => {
-        const sc = Number((b as HTMLElement).dataset.sc);
-        S.scale = sc === 4 ? 4 : sc === 2 ? 2 : 1;
-        toast(`生长流速 ${S.scale}×`);
-        scheduleSave();
-        renderTopHUD();
-      }),
-  );
-  document.querySelectorAll('[data-td]').forEach(
-    (b) =>
-      ((b as HTMLElement).onclick = () => {
-        const nextTod = (b as HTMLElement).dataset.td as GameStateV5['tod'];
-        S.tod = nextTod;
-        S.dayClockSec =
-          nextTod === 'morning'
-            ? DAY_DURATION_SEC * 0.05
-            : nextTod === 'noon'
-              ? DAY_DURATION_SEC * 0.28
-              : nextTod === 'golden'
-                ? DAY_DURATION_SEC * 0.56
-                : DAY_DURATION_SEC * 0.82;
-        if (nextTod === 'evening') {
-          audio.playLampGlow();
-          toast('夜幕轻垂，花房与小筑灯火渐次亮起');
-        } else {
-          audio.playTap();
+        if (!res.ok) {
+          toast('继续完成目标进度即可领取奖励');
+          return;
         }
+        playFxEvents(res.fx);
+        audio.playPraise();
+        showPraise('✦ 指引目标达成 ✦', res.message, 22);
         scheduleSave();
         renderTopHUD();
+        renderBottomUI();
       }),
   );
-  const bw = document.getElementById('b-weath');
-  if (bw) {
-    bw.onclick = () => {
-      S.weather = S.weather === 'sunny' ? 'rain' : 'sunny';
-      toast(S.weather === 'rain' ? '庄园飘起润泽细雨' : '云开见晴');
-      scheduleSave();
-      renderTopHUD();
-    };
-  }
-  const bn = document.getElementById('b-nextday');
-  if (bn) {
-    bn.onclick = () => {
-      const res = advanceNextDay(S);
-      V.timePopover = false;
-      playFxEvents(res.fx);
-      audio.playTone([440, 554, 659], 'triangle', 0.16, 0.042);
-      toast(res.message);
-      flushSave();
-      renderTopHUD();
-      renderRightOrbs();
-    };
-  }
 }
 
 function renderRightOrbs() {
   const ripeCount = sortedPlotsCache.filter(
     (p) => isZoneUnlocked(S, p.zoneId) && (p.plantStage === 'blooming' || p.plantStage === 'seeding'),
   ).length;
+  const basketCount =
+    Object.values(S.harvested).reduce((sum, n) => sum + (n || 0), 0) + S.bouquets.length;
+
   document.getElementById('hud-right')!.innerHTML = `
-    <button class="quick-orb glass" id="q-bag">${IC.bag}<span>背包</span></button>
-    <button class="quick-orb glass ${V.tool === 'harvest' ? 'active' : ''}" id="q-harvest">${IC.harvest}<span>收获</span></button>
+    <button class="quick-orb glass ${basketCount > 0 ? 'pulse' : ''}" id="q-bag">
+      ${IC.bag}<span>花篮</span>
+      ${basketCount > 0 ? `<span class="orb-badge">${basketCount > 99 ? '99+' : basketCount}</span>` : ''}
+    </button>
+    <button class="quick-orb glass ${V.tool === 'harvest' ? 'active' : ripeCount > 0 ? 'pulse' : ''}" id="q-harvest">
+      ${IC.harvest}<span>收获</span>
+      ${ripeCount > 0 ? `<span class="orb-badge gold">${ripeCount > 99 ? '99+' : ripeCount}</span>` : ''}
+    </button>
   `;
   document.getElementById('q-bag')!.onclick = () => openModal('warehouse');
   document.getElementById('q-harvest')!.onclick = () => {
     if (V.tool === 'harvest') setTool(null);
     else {
       setTool('harvest');
-      toast(ripeCount ? `当前有 ${ripeCount} 株可采收花卉/花种，滑过即可采收` : '暂无成熟可采收花卉');
+      toast(ripeCount ? `当前有 ${ripeCount} 株可采收花卉/花种，单指滑过即可连收` : '暂无成熟可采收花卉');
     }
   };
 }
@@ -1870,12 +2220,26 @@ function renderBottomUI() {
         </div>
       `;
     } else if (V.tool === 'sow' || V.tool === 'box_select') {
+      const mutHtml =
+        V.tool === 'sow'
+          ? S.mutantSeeds
+              .map((ms) => {
+                const sp = getSpecies(S, ms.speciesId);
+                const cDef = COLOR_VARIANT_DEFS[ms.colorVariant];
+                return `<button class="seed-item ${V.mutantSeedKey === ms.key ? 'active' : ''}" data-msd="${ms.key}" style="border-color:${V.mutantSeedKey === ms.key ? 'var(--gold-ring)' : 'rgba(214,176,255,0.45)'};">
+                  <img src="${ASSETS[speciesSpriteKey(sp)] || ASSETS.pl_rose}" style="filter:${cDef.filter}" alt="${ms.label}" />
+                  <span class="si-n" style="color:#f4dbff;">★${ms.label}</span>
+                  <span class="si-c">×${ms.count}</span>
+                </button>`;
+              })
+              .join('')
+          : '';
       trayHtml += `
         <div class="sub-drawer glass">
-          <div class="strip">${allSpecies(S)
+          <div class="strip">${mutHtml}${allSpecies(S)
             .map(
               (sp) => `
-            <button class="seed-item ${V.seedId === sp.id ? 'active' : ''}" data-sd="${sp.id}">
+            <button class="seed-item ${!V.mutantSeedKey && V.seedId === sp.id ? 'active' : ''}" data-sd="${sp.id}">
               <img src="${ASSETS[speciesSpriteKey(sp)] || ASSETS.pl_rose}" alt="${sp.name}" />
               <span class="si-n">${shortNames[sp.id] || sp.name.slice(0, 4)}</span>
               <span class="si-c">×${S.seeds[sp.id] || 0}</span>
@@ -1907,14 +2271,15 @@ function renderBottomUI() {
     if (V.tool === 'build') {
       trayHtml += `
         <div class="sub-drawer glass">
-          <div class="strip">${BUILD_CATALOG.map(
-            (b) => `
-            <button class="seed-item ${V.buildId === b.id ? 'active' : ''}" data-bd="${b.id}">
+          <div class="strip">${BUILD_CATALOG.map((b) => {
+            const locked = Boolean(b.requiresBlueprint && !S.upgrades.blueprints.includes(b.id));
+            return `
+            <button class="seed-item ${!locked && V.buildId === b.id ? 'active' : ''}" data-bd="${b.id}" data-locked="${locked ? '1' : '0'}" style="${locked ? 'opacity:0.65;' : ''}">
               <img src="${ASSETS[b.imgKey]}" alt="${b.name}" />
               <span class="si-n">${b.name}</span>
-              <span class="si-c">${b.coins}金</span>
-            </button>`,
-          ).join('')}
+              <span class="si-c">${locked ? `🔒${b.blueprintPetals}瓣` : `${b.coins}金`}</span>
+            </button>`;
+          }).join('')}
           </div>
         </div>
       `;
@@ -1935,9 +2300,9 @@ function renderBottomUI() {
       const items = [
         ['map', '庄园地图', IC.map],
         ['journal', '植物手记', IC.book],
+        ['petals', '花瓣工坊', IC.harvest],
         ['shop', '种子商店', IC.shop],
-        ['photo', '近景摄影', IC.cam],
-        ['settings', '设置指南', IC.gear],
+        ['settings', '设置摄影', IC.gear],
       ];
       trayHtml += `
         <div class="more-drawer glass">
@@ -1945,6 +2310,16 @@ function renderBottomUI() {
         </div>
       `;
     }
+    const canFulfillAnyOrder = S.orders.some((o) =>
+      S.bouquets.some((b) => b.score >= o.minH && o.req.every((r) => b.ids.includes(r))),
+    );
+    const totalHarvestedFlowers = Object.values(S.harvested).reduce((sum, n) => sum + (n || 0), 0);
+    const canCraftAnyOrder =
+      totalHarvestedFlowers >= 3 &&
+      S.orders.some((o) => o.req.every((r) => (S.harvested[r] || 0) >= 1));
+    const showReady = getSeasonShowCountdown(S).isShowWindow && !getSeasonShowCountdown(S).alreadySubmitted;
+    const floristAlert = canFulfillAnyOrder || canCraftAnyOrder || showReady;
+
     const dock: [typeof V.mainTab, string, string][] = [
       ['plant', '种植', IC.sprout],
       ['build', '建造', IC.build],
@@ -1957,7 +2332,8 @@ function renderBottomUI() {
           ${dock
             .map(([id, lb, ic]) => {
               const on = (id === 'plant' && V.mainTab === 'plant') || V.modal === id;
-              return `<button class="dock-item ${on ? 'active' : ''}" data-dk="${id}">${ic}<span>${lb}</span></button>`;
+              const dot = id === 'florist' && floristAlert ? `<span class="dock-dot"></span>` : '';
+              return `<button class="dock-item ${on ? 'active' : ''}" data-dk="${id}">${ic}<span>${lb}</span>${dot}</button>`;
             })
             .join('')}
         </div>
@@ -2015,9 +2391,17 @@ function renderBottomUI() {
         renderBottomUI();
       }),
   );
+  nav.querySelectorAll('[data-msd]').forEach(
+    (b) =>
+      ((b as HTMLElement).onclick = () => {
+        V.mutantSeedKey = (b as HTMLElement).dataset.msd!;
+        renderBottomUI();
+      }),
+  );
   nav.querySelectorAll('[data-sd]').forEach(
     (b) =>
       ((b as HTMLElement).onclick = () => {
+        V.mutantSeedKey = null;
         V.seedId = (b as HTMLElement).dataset.sd!;
         renderBottomUI();
       }),
@@ -2025,6 +2409,11 @@ function renderBottomUI() {
   nav.querySelectorAll('[data-bd]').forEach(
     (b) =>
       ((b as HTMLElement).onclick = () => {
+        if ((b as HTMLElement).dataset.locked === '1') {
+          toast('需先在「花瓣工坊」解锁该自动化蓝图');
+          openModal('petals');
+          return;
+        }
         V.buildId = (b as HTMLElement).dataset.bd as BuiltKind;
         renderBottomUI();
       }),
@@ -2108,10 +2497,10 @@ function renderContextPill() {
 
   let dotColor = '#b9d888';
   let btns: [string, string, boolean][] = [];
-  if (p.built === 'path_cobble') {
-    dotColor = '#b8b0a0';
+  if (p.built && !isPlotPlantableBuilding(p.built)) {
+    dotColor = '#d4bc84';
     btns = [
-      ['demolish', '拆除小径', false],
+      ['demolish', '拆除设施', false],
       ['buildHere', '建造', false],
     ];
   } else if (p.soilState === 'wilderness') {
@@ -2138,11 +2527,11 @@ function renderContextPill() {
     ];
   } else {
     dotColor = p.plantStage === 'blooming' ? '#f4a8be' : p.plantStage === 'seeding' ? '#f0cf78' : '#96d47a';
-    const harvestLabel = p.plantStage === 'seeding' ? '采种' : '采收';
+    const harvestLabel = p.plantStage === 'seeding' ? (p.pendingMutation ? '采变异种' : '采种') : '采收';
     const isReady = p.plantStage === 'blooming' || p.plantStage === 'seeding';
     btns = [
       isReady ? ['harvest', harvestLabel, true] : ['water', '浇水', true],
-      ['fert', '施肥', false],
+      p.plantStage === 'blooming' && !p.poll ? ['poll', '授粉', false] : ['fert', '施肥', false],
       ['move', '移栽', false],
       ['detail', '详情', false],
     ];
@@ -2180,7 +2569,7 @@ function renderContextPill() {
         }
         if (act === 'sowHere') {
           V.selectedPlotId = null;
-          const r = sowPlot(S, p.id, V.seedId);
+          const r = V.mutantSeedKey ? sowMutantSeed(S, p.id, V.mutantSeedKey) : sowPlot(S, p.id, V.seedId);
           toast(r.message, !r.ok);
           if (r.ok) {
             playFxEvents(r.fx);
@@ -2207,9 +2596,11 @@ function renderContextPill() {
                   ? waterPlot(S, p.id)
                   : act === 'fert'
                     ? fertilizePlot(S, p.id)
-                    : act === 'demolish'
-                      ? demolishOnPlot(S, p.id)
-                      : harvestPlot(S, p.id);
+                    : act === 'poll'
+                      ? pollinatePlot(S, p.id)
+                      : act === 'demolish'
+                        ? demolishOnPlot(S, p.id)
+                        : harvestPlot(S, p.id);
         toast(r.message, !r.ok);
         if (r.ok) {
           playFxEvents(r.fx);
@@ -2248,15 +2639,31 @@ function renderSheet() {
   const stageName = PLANT_STAGE_LABELS[p.plantStage];
   const stTxt =
     p.plantStage === 'blooming'
-      ? `${stageName} · 可采鲜花（或留花结种）`
+      ? `${stageName} · 可采鲜花（或授粉留种博变异）`
       : p.plantStage === 'seeding'
-        ? `${stageName} · 可采收花种`
+        ? p.pendingMutation
+          ? `${stageName} · ★ 结出稀有变异花种！`
+          : `${stageName} · 可采收花种`
         : `${stageName} (${Math.round(p.prog * 100)}%) · ${eco.totalRate.toFixed(2)}×`;
+
+  const colorDef = p.colorVariant ? COLOR_VARIANT_DEFS[p.colorVariant] : COLOR_VARIANT_DEFS.natural;
+  const traitDef = p.trait ? FLOWER_TRAIT_DEFS[p.trait] : null;
+  const inSeason = isSpeciesInSeason(S, sp);
+  const seasonBadge =
+    p.zoneId === 'zone_gh'
+      ? inSeason
+        ? '温室恒温 +15%'
+        : '温室反季丰产 +1枝'
+      : inSeason
+        ? '当季适生 +25%'
+        : '非当季（略缓）';
 
   let body = '';
   if (V.sheetTab === 'growth') {
     body = `
       <div class="sr"><span>当前阶段</span><strong id="sh-st">${stTxt}</strong></div>
+      <div class="sr"><span>季节适应</span><strong>${seasonBadge}</strong></div>
+      ${p.colorVariant && p.colorVariant !== 'natural' || traitDef ? `<div class="sr"><span>基因变异</span><strong style="color:#efd4ff;">${colorDef.name}${traitDef ? ` · ${traitDef.icon}${traitDef.name}` : ''}</strong></div>` : ''}
       <div class="sr"><span>植株健康</span><span style="display:flex;align-items:center;gap:8px;"><span class="htrack"><span class="hfill" style="width:${Math.round(p.health)}%"></span></span>${Math.round(p.health)}%</span></div>
       <div class="soil-grid">
         <div class="soil-card"><span>土壤湿度</span><strong id="sh-mo">${Math.round(p.moisture)}%</strong><span class="${eco.moistureMatched ? 'match' : 'warn'}">${eco.moistureMatched ? '湿润适宜' : `喜 ${sp.preferredMoisture[0]}–${sp.preferredMoisture[1]}%`}</span></div>
@@ -2267,9 +2674,10 @@ function renderSheet() {
     `;
   } else if (V.sheetTab === 'care') {
     body = `
-      <div class="sr"><span>当前养护</span><span>${p.fert ? '已施肥' : '未施肥'} · ${p.pruned ? '已修剪' : '待修剪'} · ${p.poll ? '已授粉' : '未授粉'}</span></div>
-      <div class="sr"><span>收获习性</span><span>${sp.harvestMode === 'perennial' ? '多年生复花' : '一年生/球根'} · 耗肥 ${sp.fertilityCost}</span></div>
+      <div class="sr"><span>当前养护</span><span>${p.fert ? '已施肥' : '未施肥'} · ${p.pruned ? '已修剪' : '待修剪'} · ${p.poll ? '已授粉' : '未授粉'}${p.catalystApplied ? ' · 已催化' : ''}</span></div>
+      <div class="sr"><span>收获习性</span><span>${sp.harvestMode === 'perennial' ? '多年生复花' : '一年生/球根'} · ${sp.seasonTxt}</span></div>
       <div class="sr"><span>酸碱改良</span><div style="display:flex;gap:6px;"><button class="sbtn" data-sa="acid">调酸 (${S.res.acid})</button><button class="sbtn" data-sa="alk">调碱 (${S.res.alk})</button></div></div>
+      <div class="sr"><span>田间育种催化</span><button class="sbtn" data-sa="catalyst">基因催化露 (${S.res.catalyst || 0})</button></div>
       <div style="font-size:11.5px;color:var(--sub);line-height:1.5;padding:4px 2px;">${sp.desc}</div>
     `;
   } else {
@@ -2284,7 +2692,7 @@ function renderSheet() {
   el.innerHTML = `
     <div class="sh-handle"></div>
     <div class="sh-head">
-      <img class="sh-img" src="${ASSETS[speciesSpriteKey(sp, p.ph)]}" alt="${sp.name}" />
+      <img class="sh-img" src="${ASSETS[speciesSpriteKey(sp, p.ph)]}" style="filter:${colorDef.filter}" alt="${sp.name}" />
       <div style="flex:1;min-width:0;">
         <div class="sh-name">${sp.name} <span style="color:#f2d178;font-size:12px;">${'★'.repeat(p.stars)}</span></div>
         <div class="sh-latin">${sp.latin}</div>
@@ -2301,8 +2709,9 @@ function renderSheet() {
       <button class="act-b" data-sa="water">浇水</button>
       <button class="act-b" data-sa="fert">施肥</button>
       <button class="act-b" data-sa="prune">修剪</button>
-      ${isHarvestable ? `<button class="act-b pri" data-sa="harvest">${p.plantStage === 'seeding' ? '采收花种' : '采收鲜花'}</button>` : `<button class="act-b" data-sa="move">移栽</button>`}
+      ${isHarvestable ? `<button class="act-b pri" data-sa="harvest">${p.plantStage === 'seeding' ? (p.pendingMutation ? '采变异种' : '采收花种') : '采收鲜花'}</button>` : `<button class="act-b" data-sa="move">移栽</button>`}
       ${p.plantStage === 'blooming' ? `<button class="act-b" data-sa="poll">人工授粉</button>` : ''}
+      ${p.plantStage !== 'seeding' ? `<button class="act-b" data-sa="catalyst">催化 (${S.res.catalyst || 0})</button>` : ''}
       <button class="act-b" data-sa="photo">近景摄影</button>
     </div>
   `;
@@ -2344,15 +2753,17 @@ function renderSheet() {
         const r =
           a === 'acid' || a === 'alk'
             ? adjustSoilPh(S, p.id, a)
-            : a === 'water'
-              ? waterPlot(S, p.id)
-              : a === 'fert'
-                ? fertilizePlot(S, p.id)
-                : a === 'prune'
-                  ? prunePlot(S, p.id)
-                  : a === 'poll'
-                    ? pollinatePlot(S, p.id)
-                    : harvestPlot(S, p.id);
+            : a === 'catalyst'
+              ? applyCatalyst(S, p.id)
+              : a === 'water'
+                ? waterPlot(S, p.id)
+                : a === 'fert'
+                  ? fertilizePlot(S, p.id)
+                  : a === 'prune'
+                    ? prunePlot(S, p.id)
+                    : a === 'poll'
+                      ? pollinatePlot(S, p.id)
+                      : harvestPlot(S, p.id);
         toast(r.message, !r.ok);
         if (r.ok) {
           playFxEvents(r.fx);
@@ -2366,16 +2777,34 @@ function renderSheet() {
 }
 
 // ===== Photo Mode & Modals =====
-function enterPhotoMode() {
-  V.photoMode = true;
-  V.tool = null;
-  V.selectedPlotId = null;
-  gesture.setMode('photo');
-  closeSheet();
-  document.getElementById('app')!.classList.add('photo-mode');
+function renderPhotoBar() {
   const bar = document.getElementById('photo-bar')!;
-  bar.classList.remove('hidden');
-  bar.innerHTML = `<span style="font-size:12px;color:#f4e6c2;">庄园摄影取景（自由拖动缩放）</span><button class="pbtn" id="p-snap">保存相片</button><button class="sbtn" id="p-exit">退出</button>`;
+  const filters: [null | 'morning' | 'golden' | 'evening', string][] = [
+    [null, '原境'],
+    ['morning', '晨曦'],
+    ['golden', '暖阳'],
+    ['evening', '灯夜'],
+  ];
+  bar.innerHTML = `
+    <div style="display:flex;gap:4px;">
+      ${filters
+        .map(
+          ([id, lb]) =>
+            `<button class="tp-b ${V.photoFilter === id ? 'on' : ''}" data-pf="${id ?? ''}">${lb}</button>`,
+        )
+        .join('')}
+    </div>
+    <button class="pbtn" id="p-snap">保存相片</button>
+    <button class="sbtn" id="p-exit">退出</button>
+  `;
+  bar.querySelectorAll('[data-pf]').forEach(
+    (b) =>
+      ((b as HTMLElement).onclick = () => {
+        const val = (b as HTMLElement).dataset.pf;
+        V.photoFilter = val === 'morning' || val === 'golden' || val === 'evening' ? val : null;
+        renderPhotoBar();
+      }),
+  );
   document.getElementById('p-snap')!.onclick = () => {
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/png');
@@ -2385,10 +2814,24 @@ function enterPhotoMode() {
   };
   document.getElementById('p-exit')!.onclick = () => {
     V.photoMode = false;
+    V.photoFilter = null;
     gesture.setMode('browse');
     document.getElementById('app')!.classList.remove('photo-mode');
     bar.classList.add('hidden');
   };
+}
+
+function enterPhotoMode() {
+  V.photoMode = true;
+  V.photoFilter = null;
+  V.tool = null;
+  V.selectedPlotId = null;
+  gesture.setMode('photo');
+  closeSheet();
+  document.getElementById('app')!.classList.add('photo-mode');
+  const bar = document.getElementById('photo-bar')!;
+  bar.classList.remove('hidden');
+  renderPhotoBar();
 }
 
 function openModal(m: NonNullable<typeof V.modal>) {
@@ -2577,6 +3020,136 @@ function renderModal() {
           }
         }),
     );
+  } else if (V.modal === 'petals') {
+    const autoDefs = BUILD_CATALOG.filter((b) => b.requiresBlueprint);
+    const tier = S.upgrades.toolTier;
+    const nextTierCoins = tier === 1 ? BALANCE.petalShop.toolTier2Coins : BALANCE.petalShop.toolTier3Coins;
+    const nextTierPetals = tier === 1 ? BALANCE.petalShop.toolTier2Petals : BALANCE.petalShop.toolTier3Petals;
+    const tierName = tier === 1 ? '初心花匠' : tier === 2 ? '铜质园艺套' : '黄金花匠套';
+    const nextTierDesc =
+      tier === 1
+        ? '铜质园艺套：养护升星 +8 · 花束估值 +12%'
+        : '黄金花匠套：十字溅射浇水 · 养护升星 +16 · 花束估值 +24%';
+    wrap(
+      '花瓣工坊 · 自动化与升级',
+      `
+      <div class="sr"><span>当前珍藏花瓣</span><strong style="color:#f5adc4;">🌸 ${S.res.petals} 瓣 · 金币 ${S.res.coins.toLocaleString()}</strong></div>
+      <div style="font-weight:600;color:var(--gold);">3×3 庄园自动化蓝图（一次解锁永久建造）</div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${autoDefs
+          .map((b) => {
+            const owned = S.upgrades.blueprints.includes(b.id);
+            return `<div class="card ${owned ? 'ok' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>${b.name}</strong>
+                <span class="tag">${owned ? '已掌握' : `${b.blueprintPetals} 花瓣`}</span>
+              </div>
+              <div style="font-size:11px;color:var(--sub);">${b.desc}</div>
+              ${owned ? `<button class="sbtn" data-gobuild="${b.id}">前往建造放置</button>` : `<button class="pbtn" data-ubp="${b.id}">解锁蓝图（${b.blueprintPetals}瓣）</button>`}
+            </div>`;
+          })
+          .join('')}
+      </div>
+      <div style="font-weight:600;color:var(--gold);margin-top:4px;">工具晋升与离线管家</div>
+      <div class="card ${tier >= 3 ? 'ok' : ''}">
+        <div style="display:flex;justify-content:space-between;"><strong>园艺工具 · ${tierName}</strong><span class="tag">Lv.${tier}/3</span></div>
+        <div style="font-size:11px;color:var(--sub);">${tier >= 3 ? '已达最高黄金品质，享十字溅射浇水与满额加成！' : `下一阶：${nextTierDesc}`}</div>
+        ${tier < 3 ? `<button class="pbtn" id="b-uptool">晋升工具（${nextTierCoins}金 + ${nextTierPetals}瓣）</button>` : ''}
+      </div>
+      <div class="card ${S.upgrades.gardenerUnlocked ? 'ok' : ''}">
+        <div style="display:flex;justify-content:space-between;"><strong>花灵小助手（离线托管）</strong><span class="tag">${S.upgrades.gardenerUnlocked ? '已入驻' : `${BALANCE.petalShop.gardenerPetals}瓣`}</span></div>
+        <div style="font-size:11px;color:var(--sub);">离线期间自动保持花卉湿润，并将成熟多年生鲜花收进花篮（保留变异授粉株）。</div>
+        ${S.upgrades.gardenerUnlocked ? '' : `<button class="pbtn" id="b-gardener">邀请入驻（${BALANCE.petalShop.gardenerCoins}金 + ${BALANCE.petalShop.gardenerPetals}瓣）</button>`}
+      </div>
+      <div style="font-weight:600;color:var(--gold);margin-top:4px;">田间基因育种秘药</div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;"><strong>基因催化露 ×${BALANCE.petalShop.catalystPackQty}</strong><span class="tag">库存 ${S.res.catalyst || 0}</span></div>
+        <div style="font-size:11px;color:var(--sub);">滴在开花株上可自动授粉并将田间自然变异率大幅提升 +35%（保底附带稀有词条）。</div>
+        <button class="pbtn" id="b-cat">兑换催化露（${BALANCE.petalShop.catalystPackPetals} 花瓣）</button>
+      </div>
+    `,
+    );
+    m.querySelectorAll('[data-ubp]').forEach(
+      (b) =>
+        ((b as HTMLElement).onclick = () => {
+          const res = unlockBlueprintWithPetals(S, (b as HTMLElement).dataset.ubp as BuiltKind);
+          toast(res.message, !res.ok);
+          if (res.ok) {
+            audio.playPraise();
+            showPraise('✦ 自动化蓝图已解锁 ✦', res.message, 26);
+            flushSave();
+            renderTopHUD();
+            renderModal();
+          }
+        }),
+    );
+    m.querySelectorAll('[data-gobuild]').forEach(
+      (b) =>
+        ((b as HTMLElement).onclick = () => {
+          V.buildId = (b as HTMLElement).dataset.gobuild as BuiltKind;
+          closeModal();
+          setTool('build');
+        }),
+    );
+    const ut = document.getElementById('b-uptool');
+    if (ut) {
+      ut.onclick = () => {
+        const res = upgradeToolTier(S);
+        toast(res.message, !res.ok);
+        if (res.ok) {
+          audio.playFanfare();
+          showPraise('✦ 园艺工具晋升 ✦', res.message, 28);
+          flushSave();
+          renderTopHUD();
+          renderModal();
+        }
+      };
+    }
+    const gb = document.getElementById('b-gardener');
+    if (gb) {
+      gb.onclick = () => {
+        const res = unlockGardenerAssistant(S);
+        toast(res.message, !res.ok);
+        if (res.ok) {
+          audio.playFanfare();
+          showPraise('✦ 花灵小助手入驻 ✦', res.message, 32);
+          flushSave();
+          renderTopHUD();
+          renderModal();
+        }
+      };
+    }
+    const cb = document.getElementById('b-cat');
+    if (cb) {
+      cb.onclick = () => {
+        const res = buyCatalystWithPetals(S);
+        toast(res.message, !res.ok);
+        if (res.ok) {
+          audio.playTap();
+          flushSave();
+          renderTopHUD();
+          renderModal();
+        }
+      };
+    }
+  } else if (V.modal === 'morning') {
+    const rep = V.morningReport;
+    const mins = rep ? Math.max(1, Math.round(rep.elapsedSec / 60)) : 0;
+    wrap(
+      '庄园晨报 · 离线手记',
+      `
+      <div style="font-size:12px;color:var(--sub);">在你离开庄园的 <strong style="color:var(--gold)">${mins} 分钟</strong> 里，微风与晨露替你照料了花田：</div>
+      <div class="sr"><span>新绽放鲜花</span><strong style="color:#f5b8ca;">${rep?.bloomedCount ?? 0} 株</strong></div>
+      <div class="sr"><span>成熟结种花苞</span><strong style="color:var(--gold);">${rep?.seedingCount ?? 0} 株${rep?.mutatedCount ? `（含 ★${rep.mutatedCount} 株稀有变异！）` : ''}</strong></div>
+      <div class="sr"><span>蜂箱自动授粉 / 百花蜜</span><strong>${rep?.beePollinatedCount ?? 0} 株 · +${rep?.honeyCoins ?? 0} 金币</strong></div>
+      <div class="sr"><span>喷淋保湿 / 花灵离线采收</span><strong>${rep?.sprinklerWateredCount ?? 0} 格 · 收花 ${rep?.gardenerHarvestedCount ?? 0} 次</strong></div>
+      <button class="pbtn" id="b-mgo">收下晨报，去巡视花海</button>
+    `,
+    );
+    document.getElementById('b-mgo')!.onclick = () => {
+      V.morningReport = null;
+      closeModal();
+    };
   } else if (V.modal === 'breed') {
     const owned = allSpecies(S).filter((s) => (S.harvested[s.id] || 0) > 0);
     const pA = getSpecies(S, V.breedA);
@@ -2585,7 +3158,7 @@ function renderModal() {
     wrap(
       '杂交育种实验室',
       `
-      <div style="font-size:12px;color:var(--sub);">选择两种已采收花材培育双色新品（80 金币，获赠 3 粒限定种子）。</div>
+      <div style="font-size:12px;color:var(--sub);">方式一：在实验室选两种鲜花培育杂交新品（80金得3粒）。<br/>方式二：<strong style="color:#e5c2ff;">田间自然变异</strong>——将不同盛开花相邻并授粉（搭蜂箱/催化露），结种即可开出异色+词条稀有种！</div>
       <div class="g2">
         <div class="slot">${pA ? `<img class="mini-im" src="${ASSETS[speciesSpriteKey(pA)]}" /><strong>${pA.name}</strong>` : '<span style="color:var(--sub)">亲本 A</span>'}</div>
         <div class="slot">${pB ? `<img class="mini-im" src="${ASSETS[speciesSpriteKey(pB)]}" /><strong>${pB.name}</strong>` : '<span style="color:var(--sub)">亲本 B</span>'}</div>
@@ -2622,32 +3195,78 @@ function renderModal() {
     }
   } else if (V.modal === 'florist') {
     const owned = allSpecies(S).filter((s) => (S.harvested[s.id] || 0) > 0);
+    const showInfo = getSeasonShowCountdown(S);
+    const bestBq = S.bouquets.slice().sort((a, b) => b.score - a.score)[0];
+    const medalLabels = { bronze: '青铜园艺奖', silver: '银露花境奖', gold: '金穗花艺奖', royal: '皇家金冠大奖' };
     wrap(
-      '花艺工坊与委托订单',
+      '花艺工坊 · 委托与花展',
       `
+      <div class="card ${showInfo.isShowWindow && !showInfo.alreadySubmitted ? 'ok' : ''}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>🏆 ${SEASON_TXT[showInfo.season]}季庄园花展评审</strong>
+          <span class="tag">${showInfo.alreadySubmitted ? '本季已获奖' : showInfo.isShowWindow ? '开放参展中！' : `还剩 ${showInfo.daysRemaining} 日`}</span>
+        </div>
+        <div style="font-size:11px;color:var(--sub);">每季第 13–14 日开放：综合「压轴花束分 + 庄园景致分 (${computeScenicScore(S)}) + 图鉴收录」颁发勋章与大量花瓣！</div>
+        ${showInfo.isShowWindow && !showInfo.alreadySubmitted
+          ? `<button class="pbtn" id="b-show" ${bestBq ? '' : 'disabled'}>${bestBq ? `提交最高分「${bestBq.name}」(${bestBq.score}分) 参展` : '请先包扎 1 束花束参展'}</button>`
+          : S.seasonShows.length > 0
+            ? `<div style="font-size:10.5px;color:var(--gold);">最近荣誉：${SEASON_TXT[S.seasonShows[0].season]}季 · ${medalLabels[S.seasonShows[0].medal]}（${S.seasonShows[0].totalScore}分）</div>`
+            : ''}
+      </div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">${[0, 1, 2]
         .map((i) => {
           const sp = getSpecies(S, V.bqDraft[i] || null);
           return `<button class="slot" data-rmd="${i}">${sp ? `<img class="mini-im" src="${ASSETS[speciesSpriteKey(sp)]}" /><span style="font-size:10.5px;">${sp.name}</span>` : `<span style="color:var(--sub);font-size:11px;">花材 ${i + 1}</span>`}</button>`;
         })
         .join('')}</div>
-      <button class="pbtn" id="b-crf" ${V.bqDraft.length < 3 ? 'disabled' : ''}>包扎花束（${V.bqDraft.length}/3 枝）</button>
+      <button class="pbtn" id="b-crf" ${V.bqDraft.length < 3 ? 'disabled' : ''}>包扎花束（${V.bqDraft.length}/3 枝 · 同色/撞色/芳香享主题加分）</button>
       <div class="strip">${owned
         .map((sp) => {
           const rem = (S.harvested[sp.id] || 0) - V.bqDraft.filter((x) => x === sp.id).length;
           return `<button class="seed-item" data-ad="${sp.id}" ${rem <= 0 || V.bqDraft.length >= 3 ? 'disabled' : ''}><img src="${ASSETS[speciesSpriteKey(sp)]}" /><span class="si-n">${sp.name}</span><span class="si-c">剩 ${rem}</span></button>`;
         })
-        .join('')}</div>
-      <div style="font-weight:600;color:var(--gold);margin-top:4px;">庄园委托（成品花束：${S.bouquets.length}）</div>
+        .join('') || '<div style="font-size:11.5px;color:var(--sub);padding:4px 0;">花篮暂无鲜花，先去花田一划采收吧</div>'}</div>
+      ${S.bouquets.length > 0
+        ? `
+        <div style="font-weight:600;color:var(--gold);margin-top:4px;">成品花束（${S.bouquets.length} · 可交付委托或直接零售）</div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${S.bouquets
+            .map(
+              (b) => `<div class="sr">
+                <div><strong>${b.name}</strong><div style="font-size:10px;color:var(--sub);">${b.themeLabel ? `${b.themeLabel} · ` : ''}${b.score}分${b.avgStars ? ` · ${b.avgStars}★` : ''}</div></div>
+                <button class="sbtn" data-sbq="${b.uid}">直售 +${b.val}金</button>
+              </div>`,
+            )
+            .join('')}
+        </div>`
+        : ''}
+      <div style="font-weight:600;color:var(--gold);margin-top:4px;">庄园动态委托（景致分加成小费 · 交付即刷新）</div>
       ${S.orders
         .map((o) => {
           const req = o.req.map((id) => getSpecies(S, id)?.name || id).join(' + ');
           const match = S.bouquets.find((b) => b.score >= o.minH && o.req.every((r) => b.ids.includes(r)));
-          return `<div class="card"><div style="display:flex;justify-content:space-between;"><strong>${o.title}</strong><span class="tag">+${o.coins}金 +${o.petals}瓣</span></div><div style="font-size:11px;color:var(--sub);">${o.client} · 需求：${req}</div><button class="pbtn" data-fo="${o.id}" data-bq="${match?.uid || ''}" ${match ? '' : 'disabled'}>${match ? `交付「${match.name}」` : '请先包扎匹配花束'}</button></div>`;
+          return `<div class="card ${o.special ? 'ok' : ''}"><div style="display:flex;justify-content:space-between;gap:6px;"><strong>${o.title}</strong><span class="tag">+${o.coins}金 +${o.petals}瓣</span></div><div style="font-size:11px;color:var(--sub);">${o.client} · 需求：${req}（≥${o.minH}分）</div><button class="pbtn" data-fo="${o.id}" data-bq="${match?.uid || ''}" ${match ? '' : 'disabled'}>${match ? `交付「${match.name}」` : '请先包扎匹配花束'}</button></div>`;
         })
         .join('')}
     `,
     );
+    const bShow = document.getElementById('b-show');
+    if (bShow && bestBq) {
+      bShow.onclick = () => {
+        const res = submitSeasonFlowerShow(S, bestBq.uid);
+        toast(res.message, !res.ok);
+        if (res.ok) {
+          playFxEvents(res.fx);
+          audio.playFanfare();
+          showPraise('🏆 四季花展荣膺勋章！', res.message, 40);
+          flushSave();
+          renderTopHUD();
+          renderRightOrbs();
+          renderBottomUI();
+          renderModal();
+        }
+      };
+    }
     m.querySelectorAll('[data-ad]').forEach(
       (b) =>
         ((b as HTMLElement).onclick = () => {
@@ -2672,9 +3291,26 @@ function renderModal() {
         audio.playBloom();
         flushSave();
         renderTopHUD();
+        renderRightOrbs();
+        renderBottomUI();
         renderModal();
       }
     };
+    m.querySelectorAll('[data-sbq]').forEach(
+      (b) =>
+        ((b as HTMLElement).onclick = () => {
+          const res = sellBouquet(S, (b as HTMLElement).dataset.sbq!);
+          toast(res.message, !res.ok);
+          if (res.ok) {
+            playFxEvents(res.fx);
+            flushSave();
+            renderTopHUD();
+            renderRightOrbs();
+            renderBottomUI();
+            renderModal();
+          }
+        }),
+    );
     m.querySelectorAll('[data-fo]').forEach(
       (b) =>
         ((b as HTMLElement).onclick = () => {
@@ -2682,8 +3318,12 @@ function renderModal() {
           toast(res.message, !res.ok);
           if (res.ok) {
             playFxEvents(res.fx);
+            audio.playPraise();
+            showPraise('✦ 花艺委托圆满交付 ✦', res.message, 28);
             flushSave();
             renderTopHUD();
+            renderRightOrbs();
+            renderBottomUI();
             renderModal();
           }
         }),
@@ -2691,25 +3331,43 @@ function renderModal() {
   } else if (V.modal === 'journal') {
     const list = allSpecies(S);
     const disc = list.filter((s) => S.journal[s.id]?.disc).length;
+    const mutList = Object.values(S.mutantJournal || {});
     wrap(
-      '植物百科手记',
+      '植物百科与变异手记',
       `
-      <div style="font-size:12px;color:var(--sub);">已收录 <strong style="color:var(--gold)">${disc} / ${list.length}</strong> 种花卉</div>
+      <div style="font-size:12px;color:var(--sub);">基础与杂交品种已收录 <strong style="color:var(--gold)">${disc} / ${list.length}</strong> · 基因变异收录 <strong style="color:#e5c2ff;">${mutList.length}</strong> 株</div>
       <div class="g2">${list
         .map((sp: SpeciesDef) => {
           const j = S.journal[sp.id];
-          return `<div class="card" style="${j?.disc ? '' : 'opacity:0.45'}"><div style="display:flex;align-items:center;gap:8px;"><img class="mini-im" src="${ASSETS[speciesSpriteKey(sp)]}" /><div><strong>${j?.disc ? sp.name : '未发现'}</strong><div style="font-size:10px;color:var(--gold);font-style:italic;">${j?.disc ? sp.latin : '待培育收录'}</div></div></div><div style="font-size:10.5px;color:var(--sub);">${j?.disc ? `${sp.sun} · pH ${sp.preferredPh[0]}–${sp.preferredPh[1]} · ${sp.desc}` : '播种或杂交解锁'}</div></div>`;
+          return `<div class="card" style="${j?.disc ? '' : 'opacity:0.45'}"><div style="display:flex;align-items:center;gap:8px;"><img class="mini-im" src="${ASSETS[speciesSpriteKey(sp)]}" /><div><strong>${j?.disc ? sp.name : '未发现'}</strong><div style="font-size:10px;color:var(--gold);font-style:italic;">${j?.disc ? sp.latin : '待培育收录'}</div></div></div><div style="font-size:10.5px;color:var(--sub);">${j?.disc ? `${sp.sun} · ${sp.seasonTxt} · ${sp.desc}` : '播种或杂交解锁'}</div></div>`;
         })
         .join('')}</div>
+      <div style="font-weight:600;color:#e5c2ff;margin-top:6px;">✦ 田间基因变异图鉴（首次收录 +${BALANCE.genetics.firstDiscoveryPetals}瓣）</div>
+      ${mutList.length > 0
+        ? `<div class="g2">${mutList
+            .map((mj) => {
+              const sp = getSpecies(S, mj.speciesId);
+              const cDef = COLOR_VARIANT_DEFS[mj.colorVariant];
+              const tDef = mj.trait ? FLOWER_TRAIT_DEFS[mj.trait] : null;
+              return `<div class="card ok">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <img class="mini-im" src="${ASSETS[speciesSpriteKey(sp)]}" style="filter:${cDef.filter}" />
+                  <div><strong style="color:#f5dfff;">${mj.label}</strong><div style="font-size:10px;color:var(--gold);">第${mj.day}日发现 · 累计×${mj.count}</div></div>
+                </div>
+                <div style="font-size:10px;color:var(--sub);">花色：${cDef.name}${tDef ? ` · 词条：${tDef.icon}${tDef.name}` : ''}</div>
+              </div>`;
+            })
+            .join('')}</div>`
+        : `<div class="card" style="font-size:11px;color:var(--sub);">暂未收录田间变异种：将两株不同盛开花种相邻并人工授粉（或放置木制蜂箱 / 施用基因催化露），结种期即可开出异色与词条变异种！</div>`}
     `,
     );
   } else if (V.modal === 'warehouse') {
     const hv = Object.entries(S.harvested).filter(([, n]) => n > 0);
     const totalFlowers = hv.reduce((s, [, n]) => s + n, 0);
     wrap(
-      '庄园仓库与鲜花出售',
+      '庄园花篮与鲜花出售',
       `
-      <div class="sr"><span>基础建材与耗材</span><strong>木 ${S.res.wood} · 石 ${S.res.stone} · 肥 ${S.res.fert}</strong></div>
+      <div class="sr"><span>基础建材与耗材</span><strong>木 ${S.res.wood} · 石 ${S.res.stone} · 肥 ${S.res.fert} · 催化 ${S.res.catalyst || 0}</strong></div>
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <span style="font-size:12px;color:var(--sub);">已采收鲜花共 <strong style="color:var(--gold)">${totalFlowers}</strong> 枝（高星品质享更高售价）</span>
         ${totalFlowers > 0 ? `<button class="pbtn" id="b-sellall">一键售出全部</button>` : ''}
@@ -2736,7 +3394,21 @@ function renderModal() {
             </div>
           </div>`;
         })
-        .join('') || '<div style="color:var(--sub);font-size:12px;">暂无已采收花材，请先种植并采收盛花期花卉</div>'}</div>
+        .join('') || '<div style="color:var(--sub);font-size:12px;">暂无已采收花材，请先点右下角「收获」滑过盛开花海</div>'}</div>
+      ${S.bouquets.length > 0
+        ? `
+        <div style="font-weight:600;color:var(--gold);margin-top:4px;">成品花束库存（${S.bouquets.length}）</div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          ${S.bouquets
+            .map(
+              (b) => `<div class="sr">
+                <div><strong>${b.name}</strong><div style="font-size:10px;color:var(--sub);">${b.themeLabel ? `${b.themeLabel} · ` : ''}契合度 ${b.score} 分</div></div>
+                <button class="sbtn" data-wsbq="${b.uid}">出售 +${b.val}金</button>
+              </div>`,
+            )
+            .join('')}
+        </div>`
+        : ''}
     `,
     );
     const bsa = document.getElementById('b-sellall');
@@ -2746,8 +3418,14 @@ function renderModal() {
         toast(res.message, !res.ok);
         if (res.ok) {
           playFxEvents(res.fx);
+          if (totalFlowers >= 3) {
+            audio.playPraise();
+            showPraise('✦ 鲜花满载售出 ✦', res.message, 24);
+          }
           flushSave();
           renderTopHUD();
+          renderRightOrbs();
+          renderBottomUI();
           renderModal();
         }
       };
@@ -2761,6 +3439,8 @@ function renderModal() {
             playFxEvents(res.fx);
             flushSave();
             renderTopHUD();
+            renderRightOrbs();
+            renderBottomUI();
             renderModal();
           }
         }),
@@ -2775,25 +3455,54 @@ function renderModal() {
             playFxEvents(res.fx);
             flushSave();
             renderTopHUD();
+            renderRightOrbs();
+            renderBottomUI();
+            renderModal();
+          }
+        }),
+    );
+    m.querySelectorAll('[data-wsbq]').forEach(
+      (b) =>
+        ((b as HTMLElement).onclick = () => {
+          const res = sellBouquet(S, (b as HTMLElement).dataset.wsbq!);
+          toast(res.message, !res.ok);
+          if (res.ok) {
+            playFxEvents(res.fx);
+            flushSave();
+            renderTopHUD();
+            renderRightOrbs();
+            renderBottomUI();
             renderModal();
           }
         }),
     );
   } else if (V.modal === 'settings') {
     wrap(
-      '操作指南与设置',
+      '庄园摄影与设置指南',
       `
-      <div class="sr"><span>单指拖动 / 轻拂</span><span>全向惯性滑翔浏览全景庄园与山谷溪桥</span></div>
-      <div class="sr"><span>双指捏合 / 滚轮</span><span>任意模式下无冲突平滑缩放</span></div>
-      <div class="sr"><span>开垦筑畦</span><span>点按或连滑草坪，自动合并为木框沃土花畦</span></div>
-      <div class="sr"><span>种植工具栏</span><span>支持连续刷选、移栽、还原草坪与框选批量管理</span></div>
-      <div class="sr"><span>长按花卉</span><span>拉近镜头并查看 4 维土壤生态与手记</span></div>
-      <div style="display:flex;gap:8px;margin-top:6px;">
+      <button class="pbtn" id="b-enterphoto">📷 进入庄园近景摄影（含晨曦/暖阳/灯夜滤镜）</button>
+      <div class="sr"><span>一划连收 / 连种</span><span>选中「收获」或「播种」后单指滑过花床</span></div>
+      <div class="sr"><span>花瓣工坊自动化</span><span>点击右上角花瓣解锁 3×3 喷淋/蜂箱/堆肥箱与花灵管家</span></div>
+      <div class="sr"><span>田间基因变异</span><span>不同盛开花相邻授粉（配蜂箱/催化露）结出异色词条种</span></div>
+      <div class="sr"><span>四季花展评审</span><span>每季第 13–14 日在「花艺」提交压轴花束赢皇家勋章</span></div>
+      <div style="display:flex;gap:8px;margin-top:4px;">
         <button class="sbtn" id="b-mu" style="flex:1">${audio.isMuted() ? '开启音效' : '静音'}</button>
         <button class="sbtn" id="b-rs" style="flex:1;color:#f3a8a2;">重新荒地开局</button>
       </div>
+      <div class="sr" style="margin-top:4px;opacity:0.78;">
+        <span>开发者调试（测试用）</span>
+        <div style="display:flex;gap:5px;">
+          <button class="tp-b ${S.scale === 1 ? 'on' : ''}" data-dsc="1">1×</button>
+          <button class="tp-b ${S.scale === 2 ? 'on' : ''}" data-dsc="2">2×</button>
+          <button class="tp-b" id="b-devday">+1日</button>
+        </div>
+      </div>
     `,
     );
+    document.getElementById('b-enterphoto')!.onclick = () => {
+      closeModal();
+      enterPhotoMode();
+    };
     document.getElementById('b-mu')!.onclick = () => {
       audio.toggleMute();
       renderModal();
@@ -2801,11 +3510,33 @@ function renderModal() {
     document.getElementById('b-rs')!.onclick = () => {
       safeStorage.removeItem(SAVE_KEY);
       S = createNewHomesteadState(Date.now());
+      dispCoins = S.res.coins;
+      dispPetals = S.res.petals;
       rebuildPlotSortCache();
       flushSave();
       closeModal();
       toast('已开启全新庄园存档');
     };
+    m.querySelectorAll('[data-dsc]').forEach(
+      (b) =>
+        ((b as HTMLElement).onclick = () => {
+          S.scale = Number((b as HTMLElement).dataset.dsc) === 2 ? 2 : 1;
+          toast(`调试流速 ${S.scale}×`);
+          scheduleSave();
+          renderModal();
+        }),
+    );
+    const devDayBtn = document.getElementById('b-devday');
+    if (devDayBtn) {
+      devDayBtn.onclick = () => {
+        const res = advanceNextDay(S);
+        playFxEvents(res.fx);
+        toast(res.message);
+        flushSave();
+        renderTopHUD();
+        renderRightOrbs();
+      };
+    }
   }
 }
 
@@ -2822,6 +3553,20 @@ function frame(now: number) {
 
   if (frameDurations.length >= 120) frameDurations.shift();
   frameDurations.push(rawMs);
+
+  // Smooth rolling coin & petal counters (Sakurai #198)
+  if (Math.abs(S.res.coins - dispCoins) > 0.4) {
+    dispCoins += (S.res.coins - dispCoins) * Math.min(1, dt * 14);
+    if (Math.abs(S.res.coins - dispCoins) <= 0.6) dispCoins = S.res.coins;
+    const el = document.getElementById('coin-val');
+    if (el) el.textContent = Math.round(dispCoins).toLocaleString();
+  }
+  if (Math.abs(S.res.petals - dispPetals) > 0.25) {
+    dispPetals += (S.res.petals - dispPetals) * Math.min(1, dt * 14);
+    if (Math.abs(S.res.petals - dispPetals) <= 0.4) dispPetals = S.res.petals;
+    const el = document.getElementById('petal-val');
+    if (el) el.textContent = String(Math.round(dispPetals));
+  }
 
   // Inertial momentum coasting after finger lift + smooth elastic spring-back at world bounds
   if (!cam.dragging && (Math.abs(cam.vu) > 0.002 || Math.abs(cam.vv) > 0.002)) {
@@ -2851,6 +3596,7 @@ function frame(now: number) {
     if (fx.length > 0) {
       playFxEvents(fx);
       renderRightOrbs();
+      renderTopHUD();
     }
     if (S.day !== prevDay || S.tod !== prevTod) {
       renderTopHUD();
@@ -3031,7 +3777,10 @@ clampCam(false);
 renderTopHUD();
 renderRightOrbs();
 renderBottomUI();
-if (offlineResult.elapsedSec >= 30) {
-  toast(`欢迎回到庄园，已结算离线生长 ${Math.round(offlineResult.elapsedSec / 60)} 分钟`);
+if (offlineResult.elapsedSec >= BALANCE.morningReportThresholdSec) {
+  V.morningReport = offlineResult.report;
+  openModal('morning');
+} else if (offlineResult.elapsedSec >= 30) {
+  toast(`欢迎回到庄园，已结算离线生长 ${Math.max(1, Math.round(offlineResult.elapsedSec / 60))} 分钟`);
 }
 requestAnimationFrame(frame);

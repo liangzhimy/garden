@@ -1,8 +1,14 @@
+import { BALANCE } from './balance';
 import {
+  ALL_TRAITS,
   BASE_SPECIES,
   BUILD_CATALOG,
+  FLOWER_TRAIT_DEFS,
+  formatMutantLabel,
   getZoneDef,
   hash2,
+  makeMutantKey,
+  MUTABLE_COLORS,
   PLANT_STAGE_LABELS,
   sunlightToBand,
   ZONES,
@@ -14,15 +20,20 @@ import type {
   BuiltKind,
   FxEvent,
   GameStateV5,
+  OfflineReport,
+  PendingMutation,
   PlantStage,
   PlotCell,
   Season,
+  SeasonShowInfo,
   SpeciesDef,
   TimeOfDay,
+  Weather,
+  WeatherForecastItem,
 } from './types';
 
-export const DAY_DURATION_SEC = 180; // 3 real minutes at 1x = 1 full game day
-export const MAX_OFFLINE_SEC = 7200; // Cap offline catch-up at 2 hours
+export const DAY_DURATION_SEC = BALANCE.dayDurationSec; // 3 real minutes at 1x = 1 full game day
+export const MAX_OFFLINE_SEC = BALANCE.maxOfflineSec; // Cap offline catch-up at 2 hours
 const SEASONS: readonly Season[] = ['spring', 'summer', 'autumn', 'winter'];
 
 export function allSpecies(state: GameStateV5): SpeciesDef[] {
@@ -36,6 +47,59 @@ export function getSpecies(state: GameStateV5, id: string | null): SpeciesDef | 
 
 export function isZoneUnlocked(state: GameStateV5, zoneId: string): boolean {
   return state.unlocked.includes(zoneId);
+}
+
+export function isPlotPlantableBuilding(built: BuiltKind | null): boolean {
+  return (
+    built === null ||
+    built === 'bed_stone' ||
+    built === 'bed_wood' ||
+    built === 'trellis_arch'
+  );
+}
+
+export interface NearbyFacilitiesInfo {
+  hasSprinkler: boolean;
+  hasComposter: boolean;
+  hasBeehive: boolean;
+  hasLantern: boolean;
+  adjacentDifferentBlooms: PlotCell[];
+}
+
+/** O(9) grid lookup for 3x3 automation facility coverage and 4-neighbor cross-breeding blooms */
+export function getNearbyFacilities(state: GameStateV5, plot: PlotCell): NearbyFacilitiesInfo {
+  let hasSprinkler = false;
+  let hasComposter = false;
+  let hasBeehive = false;
+  let hasLantern = false;
+  const adjacentDifferentBlooms: PlotCell[] = [];
+
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      const nb = state.plots[`${plot.quadId}_${plot.r + dr}_${plot.c + dc}`];
+      if (!nb || !isZoneUnlocked(state, nb.zoneId)) continue;
+      if (nb.built === 'sprinkler') hasSprinkler = true;
+      else if (nb.built === 'composter') hasComposter = true;
+      else if (nb.built === 'beehive') hasBeehive = true;
+      else if (nb.built === 'lantern') hasLantern = true;
+
+      if (
+        Math.abs(dr) + Math.abs(dc) === 1 &&
+        nb.speciesId &&
+        plot.speciesId &&
+        nb.speciesId !== plot.speciesId &&
+        (nb.plantStage === 'blooming' || nb.plantStage === 'seeding')
+      ) {
+        adjacentDifferentBlooms.push(nb);
+      }
+    }
+  }
+  return { hasSprinkler, hasComposter, hasBeehive, hasLantern, adjacentDifferentBlooms };
+}
+
+export function isSpeciesInSeason(state: GameStateV5, sp: SpeciesDef): boolean {
+  if (!sp.preferredSeasons || sp.preferredSeasons.length === 0) return true;
+  return sp.preferredSeasons.includes(state.season);
 }
 
 export function nextExpForLevel(level: number): number {
@@ -66,7 +130,7 @@ export function progressToPlantStage(prog: number): PlantStage {
   return 'seed';
 }
 
-/** Compute effective real-time sunlight (0..100) for a plot considering zone, weather & time of day */
+/** Compute effective real-time sunlight (0..100) for a plot considering zone, lantern 3x3, weather & time of day */
 export function getEffectiveSunlight(state: GameStateV5, plot: PlotCell): number {
   const zone = getZoneDef(plot.zoneId);
   const base = plot.sunlight ?? zone?.sunlight ?? 80;
@@ -84,7 +148,12 @@ export function getEffectiveSunlight(state: GameStateV5, plot: PlotCell): number
         : state.tod === 'morning'
           ? 0.92
           : 0.62;
-  return Math.round(Math.max(15, Math.min(100, base * weatherMult * todMult)));
+  let eff = Math.round(Math.max(15, Math.min(100, base * weatherMult * todMult)));
+  const nearby = getNearbyFacilities(state, plot);
+  if (nearby.hasLantern) {
+    eff = Math.max(eff, BALANCE.automation.lanternMinSunlight);
+  }
+  return eff;
 }
 
 export interface EcologyBreakdown {
@@ -95,13 +164,15 @@ export interface EcologyBreakdown {
   zoneFactor: number;
   bedFactor: number;
   fertBoost: number;
+  seasonFactor: number;
   totalRate: number;
   sunMatched: boolean;
   phMatched: boolean;
   moistureMatched: boolean;
+  inSeason: boolean;
 }
 
-/** Deterministic ecological growth rate breakdown driven by all 4 independent soil metrics */
+/** Deterministic ecological growth rate breakdown driven by all 4 independent soil metrics + season + facilities */
 export function computePlotEcology(
   state: GameStateV5,
   plot: PlotCell,
@@ -156,14 +227,27 @@ export function computePlotEcology(
   }
 
   const zoneFactor = 1 + (zone?.bonus ?? 0);
+  // Differentiated bed roles: stone=care+fertility save, trellis=2x shrub yield, wood=pH lock
   const bedFactor =
-    plot.built === 'bed_stone' || plot.built === 'bed_wood' || plot.built === 'trellis_arch'
-      ? 1.15
-      : 1.0;
+    plot.built === 'trellis_arch'
+      ? 1.12
+      : plot.built === 'bed_stone'
+        ? 1.08
+        : plot.built === 'bed_wood'
+          ? 1.05
+          : 1.0;
   const fertBoost = plot.fert ? 1.40 : 1.0;
 
-  // Winter slows outdoor plots slightly, glasshouse is immune
-  const seasonFactor = state.season === 'winter' && !zone?.gh ? 0.72 : 1.0;
+  // Real seasonal affinity (gentle off-season slowdown outdoors; glasshouse thrives year-round!)
+  const inSeason = isSpeciesInSeason(state, sp);
+  let seasonFactor = 1.0;
+  if (zone?.gh) {
+    seasonFactor = 1.15;
+  } else if (inSeason) {
+    seasonFactor = BALANCE.seasons.inSeasonGrowthMult;
+  } else {
+    seasonFactor = state.season === 'winter' ? 0.72 : BALANCE.seasons.offSeasonOutdoorMult;
+  }
 
   const rawRate =
     moistureFactor *
@@ -174,7 +258,7 @@ export function computePlotEcology(
     bedFactor *
     fertBoost *
     seasonFactor;
-  const totalRate = Math.max(0.30, Math.min(2.60, rawRate));
+  const totalRate = Math.max(0.30, Math.min(2.85, rawRate));
 
   return {
     moistureFactor,
@@ -184,10 +268,12 @@ export function computePlotEcology(
     zoneFactor,
     bedFactor,
     fertBoost,
+    seasonFactor,
     totalRate,
     sunMatched,
     phMatched,
     moistureMatched,
+    inSeason,
   };
 }
 
@@ -195,12 +281,21 @@ function appendLog(plot: PlotCell, day: number, text: string): void {
   plot.logs = [...plot.logs.slice(-6), { day, text }];
 }
 
-function recomputeStars(plot: PlotCell): void {
+function recomputeStars(plot: PlotCell, state?: GameStateV5): void {
   let score = plot.careScore;
   if (plot.fert) score += 16;
   if (plot.pruned) score += 18;
-  if (plot.built === 'bed_stone' || plot.zoneId === 'zone_gh_yard' || plot.zoneId === 'zone_gh') {
-    score += 10;
+  if (plot.built === 'bed_stone') score += BALANCE.automation.stoneBedCareBonus;
+  if (plot.zoneId === 'zone_gh_yard' || plot.zoneId === 'zone_gh') score += 10;
+  if (state) {
+    const tier = state.upgrades?.toolTier ?? 1;
+    if (tier >= 2) score += 8;
+    if (tier >= 3) score += 8;
+    const sp = getSpecies(state, plot.speciesId);
+    if (sp && isSpeciesInSeason(state, sp)) score += BALANCE.seasons.inSeasonCareBonus;
+  }
+  if ((plot.colorVariant && plot.colorVariant !== 'natural') || plot.trait) {
+    score += 18;
   }
   if (score >= 96 && plot.health >= 85) plot.stars = 3;
   else if (score >= 68 && plot.health >= 70) plot.stars = 2;
@@ -312,8 +407,8 @@ export function sowPlot(state: GameStateV5, plotId: string, speciesId: string): 
   if (!p || !isZoneUnlocked(state, p.zoneId)) {
     return { ok: false, message: '该区域尚未开放', fx: [] };
   }
-  if (p.built === 'path_cobble') {
-    return { ok: false, message: '青石小径上无法播种', fx: [] };
+  if (!isPlotPlantableBuilding(p.built)) {
+    return { ok: false, message: '该设施地块上无法播种', fx: [] };
   }
   if (p.speciesId) {
     return { ok: false, message: '该地块已种植植物', fx: [] };
@@ -341,6 +436,10 @@ export function sowPlot(state: GameStateV5, plotId: string, speciesId: string): 
   p.pruned = false;
   p.poll = false;
   p.stars = 1;
+  p.colorVariant = 'natural';
+  p.trait = null;
+  p.catalystApplied = false;
+  p.pendingMutation = null;
   appendLog(p, state.day, `播下「${sp.name}」花种，等待润土发芽。`);
 
   if (!state.journal[speciesId]) {
@@ -361,12 +460,66 @@ export function sowPlot(state: GameStateV5, plotId: string, speciesId: string): 
   };
 }
 
+/** Sow a discovered genetically mutated seed (preserving colorVariant + rare trait) */
+export function sowMutantSeed(state: GameStateV5, plotId: string, mutantKey: string): ActionResult {
+  const p = state.plots[plotId];
+  if (!p || !isZoneUnlocked(state, p.zoneId)) {
+    return { ok: false, message: '该区域尚未开放', fx: [] };
+  }
+  if (!isPlotPlantableBuilding(p.built)) {
+    return { ok: false, message: '该设施地块上无法播种', fx: [] };
+  }
+  if (p.speciesId) {
+    return { ok: false, message: '该地块已种植植物', fx: [] };
+  }
+  if (p.soilState !== 'tilled') {
+    return { ok: false, message: '请先清理并开垦土地后再播种', fx: [] };
+  }
+  const idx = state.mutantSeeds.findIndex((m) => m.key === mutantKey && m.count > 0);
+  if (idx === -1) {
+    return { ok: false, message: '该变异花种库存不足', fx: [] };
+  }
+  const entry = state.mutantSeeds[idx];
+  const sp = getSpecies(state, entry.speciesId);
+  if (!sp) return { ok: false, message: '未知花卉品种', fx: [] };
+
+  entry.count -= 1;
+  if (entry.count <= 0) state.mutantSeeds.splice(idx, 1);
+
+  p.speciesId = entry.speciesId;
+  p.plantStage = 'seed';
+  p.prog = 0.02;
+  p.bloomElapsedSec = 0;
+  p.dayPlanted = state.day;
+  p.health = 100;
+  p.careScore = 62;
+  p.fert = false;
+  p.pruned = false;
+  p.poll = false;
+  p.colorVariant = entry.colorVariant;
+  p.trait = entry.trait;
+  p.catalystApplied = false;
+  p.pendingMutation = null;
+  recomputeStars(p, state);
+  appendLog(p, state.day, `播下稀有变异种「${entry.label}」！`);
+
+  state.stats.sow = (state.stats.sow || 0) + 1;
+  const fx: FxEvent[] = [{ kind: 'sow', plotId: p.id, u: p.u, v: p.v, speciesId: entry.speciesId }];
+  const levelUps = addExp(state, 10, fx);
+  return {
+    ok: true,
+    message: `已播下变异种「${entry.label}」`,
+    fx,
+    levelUps,
+  };
+}
+
 export function waterPlot(state: GameStateV5, plotId: string): ActionResult {
   const p = state.plots[plotId];
   if (!p || !isZoneUnlocked(state, p.zoneId)) {
     return { ok: false, message: '该区域尚未开放', fx: [] };
   }
-  if (p.soilState === 'wilderness' || p.built === 'path_cobble') {
+  if (p.soilState === 'wilderness' || !isPlotPlantableBuilding(p.built)) {
     return { ok: false, message: '请先开垦土地再浇水', fx: [] };
   }
   if (p.moisture >= 96) {
@@ -376,15 +529,31 @@ export function waterPlot(state: GameStateV5, plotId: string): ActionResult {
   if (p.speciesId) {
     p.health = Math.min(100, p.health + 8);
     p.careScore = Math.min(100, p.careScore + 8);
-    recomputeStars(p);
+    recomputeStars(p, state);
     appendLog(p, state.day, '细心浇水，泥土润泽深沉。');
   }
-  state.stats.water = (state.stats.water || 0) + 1;
   const fx: FxEvent[] = [{ kind: 'water', plotId: p.id, u: p.u, v: p.v }];
+
+  // Tool Tier 3 (黄金花匠套): splash hydrates orthogonal tilled neighbors!
+  let splashed = 0;
+  if ((state.upgrades?.toolTier ?? 1) >= 3) {
+    const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    for (const [dr, dc] of dirs) {
+      const nb = state.plots[`${p.quadId}_${p.r + dr}_${p.c + dc}`];
+      if (!nb || !isZoneUnlocked(state, nb.zoneId) || nb.soilState === 'wilderness' || !isPlotPlantableBuilding(nb.built)) continue;
+      if (nb.moisture < 95) {
+        nb.moisture = Math.min(100, nb.moisture + 38);
+        splashed++;
+        fx.push({ kind: 'water', plotId: nb.id, u: nb.u, v: nb.v });
+      }
+    }
+  }
+
+  state.stats.water = (state.stats.water || 0) + 1;
   const levelUps = addExp(state, 3, fx);
   return {
     ok: true,
-    message: '浇水完成，土壤已充分湿润',
+    message: splashed > 0 ? `黄金洒水完成，并润泽邻近 ${splashed} 格土壤` : '浇水完成，土壤已充分湿润',
     fx,
     levelUps,
   };
@@ -395,7 +564,7 @@ export function fertilizePlot(state: GameStateV5, plotId: string): ActionResult 
   if (!p || !isZoneUnlocked(state, p.zoneId)) {
     return { ok: false, message: '该区域尚未开放', fx: [] };
   }
-  if (p.soilState !== 'tilled' || p.built === 'path_cobble') {
+  if (p.soilState !== 'tilled' || !isPlotPlantableBuilding(p.built)) {
     return { ok: false, message: '请先开垦土地后再施肥', fx: [] };
   }
   if (p.fert && p.fertility >= 95) {
@@ -410,7 +579,7 @@ export function fertilizePlot(state: GameStateV5, plotId: string): ActionResult 
     p.fert = true;
     p.health = Math.min(100, p.health + 10);
     p.careScore = Math.min(100, p.careScore + 12);
-    recomputeStars(p);
+    recomputeStars(p, state);
     appendLog(p, state.day, `施撒有机花肥，肥沃度升至 ${Math.round(p.fertility)}%。`);
   } else {
     appendLog(p, state.day, `提前施底肥，耕地肥沃度升至 ${Math.round(p.fertility)}%。`);
@@ -457,6 +626,35 @@ export function adjustSoilPh(
   };
 }
 
+/** Apply Petal-crafted Gene Catalyst Dew to boost field cross-breeding mutation rate (+35%) */
+export function applyCatalyst(state: GameStateV5, plotId: string): ActionResult {
+  const p = state.plots[plotId];
+  if (!p || !p.speciesId || !p.plantStage) {
+    return { ok: false, message: '请对已种植的花卉施用基因催化露', fx: [] };
+  }
+  if (p.plantStage === 'seeding') {
+    return { ok: false, message: '花朵已结种，请留待下一轮花期施用', fx: [] };
+  }
+  if (p.catalystApplied) {
+    return { ok: false, message: '该植株已浸润基因催化露', fx: [] };
+  }
+  if ((state.res.catalyst || 0) <= 0) {
+    return { ok: false, message: '基因催化露不足，可在花瓣工坊兑换', fx: [] };
+  }
+  state.res.catalyst = (state.res.catalyst || 0) - 1;
+  p.catalystApplied = true;
+  if (p.plantStage === 'blooming') p.poll = true;
+  appendLog(p, state.day, '滴入基因催化露，结种时田间变异概率大幅提升！');
+  const fx: FxEvent[] = [{ kind: 'catalyst', plotId: p.id, u: p.u, v: p.v }];
+  const levelUps = addExp(state, 10, fx);
+  return {
+    ok: true,
+    message: '基因催化成功！结种期将大幅提升稀有变异率',
+    fx,
+    levelUps,
+  };
+}
+
 export function prunePlot(state: GameStateV5, plotId: string): ActionResult {
   const p = state.plots[plotId];
   if (!p || !p.speciesId || !p.plantStage) {
@@ -471,7 +669,7 @@ export function prunePlot(state: GameStateV5, plotId: string): ActionResult {
   p.pruned = true;
   p.health = Math.min(100, p.health + 12);
   p.careScore = Math.min(100, p.careScore + 14);
-  recomputeStars(p);
+  recomputeStars(p, state);
   appendLog(p, state.day, '修剪侧枝残叶，株型舒展通透。');
   state.stats.prune = (state.stats.prune || 0) + 1;
   const fx: FxEvent[] = [{ kind: 'prune', plotId: p.id, u: p.u, v: p.v }];
@@ -493,19 +691,19 @@ export function pollinatePlot(state: GameStateV5, plotId: string): ActionResult 
     return { ok: false, message: '已完成人工授粉', fx: [] };
   }
   p.poll = true;
-  appendLog(p, state.day, '人工授粉完成，结种更快且种子丰产。');
+  appendLog(p, state.day, '人工授粉完成，结种更快且可能触发邻株田间杂交。');
   const fx: FxEvent[] = [{ kind: 'pollinate', plotId: p.id, u: p.u, v: p.v }];
   const levelUps = addExp(state, 10, fx);
   return {
     ok: true,
-    message: '授粉成功！将加速结种并提升种子产出',
+    message: '授粉成功！将加速结种并开启田间变异机会',
     fx,
     levelUps,
   };
 }
 
 /**
- * Harvests either fresh flowers (in `blooming`) OR flower seeds (in `seeding`).
+ * Harvests either fresh flowers (in `blooming`) OR flower seeds / mutant seeds (in `seeding`).
  * Does NOT directly grant coins — player sells flowers in warehouse for a true economy loop!
  */
 export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
@@ -519,22 +717,95 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
   const fx: FxEvent[] = [];
   const wasSeeding = p.plantStage === 'seeding';
   const prevPh = p.ph;
-  recomputeStars(p);
+  const prevTrait = p.trait ?? null;
+  const prevColor = p.colorVariant ?? 'natural';
+  const pendingMut = p.pendingMutation ?? null;
+  recomputeStars(p, state);
   const stars = p.stars;
 
-  // Soil fertility depletion upon harvest
-  p.fertility = Math.max(10, Math.round(p.fertility - sp.fertilityCost));
+  // Differentiated bed_stone: halves harvest soil fertility depletion!
+  const fertCost =
+    p.built === 'bed_stone'
+      ? Math.round(sp.fertilityCost * BALANCE.automation.stoneBedFertilityCostMult)
+      : sp.fertilityCost;
+  p.fertility = Math.max(10, Math.round(p.fertility - fertCost));
 
   let message = '';
+  let extraExp = 0;
+
   if (wasSeeding) {
     const [minS, maxS] = sp.seedHarvestYield;
     const bonus = (p.poll ? 1 : 0) + (stars === 3 ? 1 : 0);
     const seedQty = Math.min(maxS + 1, minS + (stars >= 2 ? 1 : 0) + bonus);
     state.seeds[sp.id] = (state.seeds[sp.id] || 0) + seedQty;
-    fx.push({ kind: 'harvest_seed', plotId: p.id, u: p.u, v: p.v, speciesId: sp.id, qty: seedQty });
-    message = `采收「${sp.name}」花种 ×${seedQty}（已入种子库）`;
+
+    let mutantLabel: string | undefined;
+    let firstDiscovery = false;
+    if (pendingMut) {
+      const mSp = getSpecies(state, pendingMut.speciesId) ?? sp;
+      const mKey = makeMutantKey(mSp.id, pendingMut.colorVariant, pendingMut.trait);
+      mutantLabel = formatMutantLabel(mSp.name, pendingMut.colorVariant, pendingMut.trait);
+      const existing = state.mutantSeeds.find((m) => m.key === mKey);
+      const mQty = p.catalystApplied ? 2 : 1;
+      if (existing) {
+        existing.count += mQty;
+      } else {
+        state.mutantSeeds.unshift({
+          key: mKey,
+          speciesId: mSp.id,
+          colorVariant: pendingMut.colorVariant,
+          trait: pendingMut.trait,
+          label: mutantLabel,
+          count: mQty,
+        });
+      }
+      if (!state.mutantJournal[mKey]) {
+        firstDiscovery = true;
+        state.mutantJournal[mKey] = {
+          key: mKey,
+          speciesId: mSp.id,
+          colorVariant: pendingMut.colorVariant,
+          trait: pendingMut.trait,
+          label: mutantLabel,
+          disc: true,
+          day: state.day,
+          count: mQty,
+        };
+        state.res.petals += BALANCE.genetics.firstDiscoveryPetals;
+        extraExp += BALANCE.genetics.firstDiscoveryExp;
+      } else {
+        state.mutantJournal[mKey].count += mQty;
+      }
+      state.stats.mutate = (state.stats.mutate || 0) + 1;
+      state.stats.breed = (state.stats.breed || 0) + 1;
+      message = firstDiscovery
+        ? `✦ 发现新变异种「${mutantLabel}」×${mQty}！首次收录 +${BALANCE.genetics.firstDiscoveryPetals}瓣`
+        : `采收变异种「${mutantLabel}」×${mQty} + 常规种 ×${seedQty}`;
+    } else {
+      message = `采收「${sp.name}」花种 ×${seedQty}（已入种子库）`;
+    }
+
+    fx.push({
+      kind: 'harvest_seed',
+      plotId: p.id,
+      u: p.u,
+      v: p.v,
+      speciesId: sp.id,
+      qty: seedQty,
+      mutantLabel,
+      firstDiscovery,
+    });
   } else {
-    const qty = sp.baseFlowerYield + (stars === 3 ? 1 : 0);
+    let baseYield = sp.baseFlowerYield;
+    // Differentiated trellis_arch: 2x yield for shrub/hybrid climbing blooms!
+    if (p.built === 'trellis_arch' && (sp.cat === 'shrub' || sp.cat === 'hybrid')) {
+      baseYield *= BALANCE.automation.trellisYieldMultiplier;
+    }
+    const traitExtra = prevTrait ? FLOWER_TRAIT_DEFS[prevTrait].extraYield : 0;
+    const zone = getZoneDef(p.zoneId);
+    const offSeasonGhBonus = zone?.gh && !isSpeciesInSeason(state, sp) ? 1 : 0;
+    const qty = baseYield + (stars === 3 ? 1 : 0) + traitExtra + offSeasonGhBonus;
+
     state.harvested[sp.id] = (state.harvested[sp.id] || 0) + qty;
     if (!state.harvestedStars[sp.id]) state.harvestedStars[sp.id] = [0, 0, 0];
     state.harvestedStars[sp.id][stars - 1] += qty;
@@ -544,10 +815,19 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
       state.seeds[sp.id] = (state.seeds[sp.id] || 0) + 1;
       bonusSeedTxt = ' +1花种';
     }
+    // Mutated flowers award extra rare Petals upon harvest!
+    let petalBonusTxt = '';
+    if (prevColor !== 'natural' || prevTrait) {
+      const bonusPetals = (prevColor !== 'natural' ? 3 : 0) + (prevTrait ? 4 : 0);
+      state.res.petals += bonusPetals;
+      petalBonusTxt = ` +${bonusPetals}瓣`;
+    }
+
     state.journal[sp.id] = state.journal[sp.id] || { disc: true, day: state.day, count: 0, best: 1 };
     state.journal[sp.id].count += qty;
     state.journal[sp.id].best = Math.max(state.journal[sp.id].best, stars);
 
+    const traitLabel = prevTrait ? `${FLOWER_TRAIT_DEFS[prevTrait].icon}${FLOWER_TRAIT_DEFS[prevTrait].name}` : undefined;
     fx.push({
       kind: 'harvest_flower',
       plotId: p.id,
@@ -557,8 +837,10 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
       qty,
       stars,
       ph: prevPh,
+      traitLabel,
     });
-    message = `采收 ${sp.name} ×${qty}（${'★'.repeat(stars)}）已入仓库${bonusSeedTxt}`;
+    const ghTxt = offSeasonGhBonus > 0 ? '（温室反季+1）' : '';
+    message = `采收 ${sp.name} ×${qty}（${'★'.repeat(stars)}）${ghTxt}已入花篮${bonusSeedTxt}${petalBonusTxt}`;
   }
 
   // Post-harvest plant lifecycle transition based on species harvestMode
@@ -569,6 +851,8 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
     p.fert = false;
     p.pruned = false;
     p.poll = false;
+    p.catalystApplied = false;
+    p.pendingMutation = null;
     p.careScore = 58;
     p.stars = 1;
     appendLog(p, state.day, '多年生植株保留根茎，进入下一轮复花生长。');
@@ -580,17 +864,21 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
     p.fert = false;
     p.pruned = false;
     p.poll = false;
+    p.colorVariant = 'natural';
+    p.trait = null;
+    p.catalystApplied = false;
+    p.pendingMutation = null;
     p.careScore = 50;
     p.stars = 1;
     p.logs = [];
   }
 
   state.stats.harvest = (state.stats.harvest || 0) + 1;
-  const levelUps = addExp(state, 14 + stars * 4, fx);
+  const levelUps = addExp(state, 14 + stars * 4 + extraExp, fx);
   return { ok: true, message, fx, levelUps };
 }
 
-/** Transplant an existing plant (preserving species, stage, progress & care) to another tilled empty plot */
+/** Transplant an existing plant (preserving species, stage, progress, care & genetics) to another tilled empty plot */
 export function transplantPlot(
   state: GameStateV5,
   sourceId: string,
@@ -608,7 +896,7 @@ export function transplantPlot(
   if (!src.speciesId || !src.plantStage) {
     return { ok: false, message: '源地块没有可移栽的植物', fx: [] };
   }
-  if (dst.soilState !== 'tilled' || dst.built === 'path_cobble') {
+  if (dst.soilState !== 'tilled' || !isPlotPlantableBuilding(dst.built)) {
     return { ok: false, message: '目标地块须为已开垦空地', fx: [] };
   }
   if (dst.speciesId) {
@@ -629,6 +917,10 @@ export function transplantPlot(
   dst.pruned = src.pruned;
   dst.poll = src.poll;
   dst.stars = src.stars;
+  dst.colorVariant = src.colorVariant;
+  dst.trait = src.trait;
+  dst.catalystApplied = src.catalystApplied;
+  dst.pendingMutation = src.pendingMutation;
   dst.moisture = Math.max(25, dst.moisture - 10);
   dst.logs = [...src.logs.slice(-5), { day: state.day, text: `移栽至新花床，缓苗适应中。` }];
 
@@ -639,6 +931,10 @@ export function transplantPlot(
   src.fert = false;
   src.pruned = false;
   src.poll = false;
+  src.colorVariant = 'natural';
+  src.trait = null;
+  src.catalystApplied = false;
+  src.pendingMutation = null;
   src.careScore = 50;
   src.stars = 1;
   src.logs = [];
@@ -668,6 +964,13 @@ export function buildOnPlot(
   }
   const item = BUILD_CATALOG.find((x) => x.id === kind);
   if (!item) return { ok: false, message: '未知设施', fx: [] };
+  if (item.requiresBlueprint && !state.upgrades.blueprints.includes(kind)) {
+    return {
+      ok: false,
+      message: `请先在花瓣工坊解锁「${item.name}」蓝图（需 ${item.blueprintPetals ?? 20} 花瓣）`,
+      fx: [],
+    };
+  }
   if (p.built === kind) return { ok: false, message: '此处已建造相同设施', fx: [] };
   if (
     state.res.coins < item.coins ||
@@ -680,7 +983,7 @@ export function buildOnPlot(
       fx: [],
     };
   }
-  if ((kind === 'path_cobble' || kind === 'fence_wood') && p.speciesId) {
+  if (!isPlotPlantableBuilding(kind) && p.speciesId) {
     return { ok: false, message: '请先采收或移栽该处花卉', fx: [] };
   }
   state.res.coins -= item.coins;
@@ -694,6 +997,8 @@ export function buildOnPlot(
     p.soilState = 'tilled';
     p.moisture = Math.max(p.moisture, 70);
     p.fertility = Math.max(p.fertility, 80);
+  } else if (item.cat === 'auto' && p.soilState === 'wilderness') {
+    p.soilState = 'cleared';
   }
   state.stats.build = (state.stats.build || 0) + 1;
   const fx: FxEvent[] = [{ kind: 'build', plotId: p.id, u: p.u, v: p.v, built: kind }];
@@ -807,7 +1112,55 @@ function clockToTod(dayClockSec: number): TimeOfDay {
   return 'evening';
 }
 
-/** Deterministic time & ecological simulation step */
+/** Roll a deterministic field cross-breeding mutation when a pollinated bloom enters seeding */
+function rollFieldMutation(
+  state: GameStateV5,
+  plot: PlotCell,
+  sp: SpeciesDef,
+  nearby: NearbyFacilitiesInfo,
+): PendingMutation | null {
+  if (!plot.poll) return null;
+  const hasPartner = nearby.adjacentDifferentBlooms.length > 0;
+  if (!hasPartner && !plot.catalystApplied && !nearby.hasBeehive && !nearby.hasLantern) {
+    return null;
+  }
+
+  const todayForecast = predictDayWeather(state.day);
+  let chance: number = BALANCE.genetics.baseFieldMutationChance;
+  if (hasPartner) chance += 0.12;
+  if (nearby.hasBeehive) chance += BALANCE.automation.beehiveMutationBonus;
+  if (nearby.hasLantern) chance += BALANCE.automation.lanternMutationBonus;
+  if (todayForecast.isButterflyDay) chance += BALANCE.genetics.butterflyDayBonus;
+  if (plot.catalystApplied) chance += BALANCE.genetics.catalystBonus;
+  chance = Math.min(BALANCE.genetics.maxMutationChance, chance);
+
+  const roll = hash2(
+    plot.r * 13 + state.day * 7 + (state.stats.harvest || 0),
+    plot.c * 17 + (state.stats.mutate || 0) * 5 + 3,
+    53,
+  );
+  if (roll >= chance) return null;
+
+  const colorIdx =
+    Math.floor(hash2(plot.r + state.day, plot.c + sp.dur, 71) * MUTABLE_COLORS.length) %
+    MUTABLE_COLORS.length;
+  const colorVariant = MUTABLE_COLORS[colorIdx];
+
+  const traitRoll = hash2(plot.c * 11 + state.day, plot.r * 19 + 7, 89);
+  const guaranteeTrait = Boolean(plot.catalystApplied || nearby.hasLantern);
+  const trait =
+    guaranteeTrait || traitRoll < 0.65
+      ? ALL_TRAITS[Math.floor(hash2(state.day + plot.r, plot.c + 31, 97) * ALL_TRAITS.length) % ALL_TRAITS.length]
+      : null;
+
+  return {
+    speciesId: sp.id,
+    colorVariant,
+    trait,
+  };
+}
+
+/** Deterministic time, 3x3 automation, field cross-breeding & ecological simulation step */
 export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
   if (dtSec <= 0) return [];
   const step = dtSec * state.scale;
@@ -825,20 +1178,49 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
   }
   state.tod = clockToTod(state.dayClockSec);
 
+  // Periodic beehive honey harvest counter
+  state.autoAccSec = (state.autoAccSec || 0) + step;
+  const honeyTicks = Math.floor(state.autoAccSec / BALANCE.automation.beehiveHoneyIntervalSec);
+  if (honeyTicks > 0) {
+    state.autoAccSec -= honeyTicks * BALANCE.automation.beehiveHoneyIntervalSec;
+  }
+
   for (const p of Object.values(state.plots)) {
     if (!isZoneUnlocked(state, p.zoneId)) continue;
-    if (p.soilState === 'wilderness' || p.built === 'path_cobble') continue;
 
-    // 1. Moisture evolution
+    // Beehive periodic honey coin revenue
+    if (p.built === 'beehive' && honeyTicks > 0) {
+      const earned = honeyTicks * BALANCE.automation.beehiveHoneyCoins;
+      state.res.coins += earned;
+      state.stats.honey = (state.stats.honey || 0) + honeyTicks;
+      fx.push({ kind: 'honey', plotId: p.id, u: p.u, v: p.v, coins: earned });
+      continue;
+    }
+
+    if (p.soilState === 'wilderness' || !isPlotPlantableBuilding(p.built)) continue;
+
+    const nearby = getNearbyFacilities(state, p);
+
+    // 1. Moisture evolution (rain & 3x3 bronze sprinkler automation)
     if (state.weather === 'rain') {
       p.moisture = Math.min(100, p.moisture + step * 1.6);
+    } else if (nearby.hasSprinkler && p.moisture < BALANCE.automation.sprinklerTargetMoisture) {
+      p.moisture = Math.min(
+        BALANCE.automation.sprinklerTargetMoisture,
+        p.moisture + step * BALANCE.automation.sprinklerRatePerSec,
+      );
     } else {
-      const evap = p.speciesId ? 0.22 : 0.06;
+      const evap = p.speciesId ? 0.16 : 0.05;
       p.moisture = Math.max(12, p.moisture - step * evap);
     }
 
-    // 2. Natural fallow fertility recovery on empty tilled soil
-    if (!p.speciesId && p.soilState === 'tilled' && p.fertility < 68) {
+    // 2. Fertility evolution (natural fallow + 3x3 oak composter automation)
+    if (nearby.hasComposter && p.soilState === 'tilled' && p.fertility < BALANCE.automation.composterMaxFertility) {
+      p.fertility = Math.min(
+        BALANCE.automation.composterMaxFertility,
+        p.fertility + step * BALANCE.automation.composterRatePerSec,
+      );
+    } else if (!p.speciesId && p.soilState === 'tilled' && p.fertility < 68) {
       p.fertility = Math.min(68, p.fertility + step * 0.14);
     }
 
@@ -851,7 +1233,7 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
 
     // Health & careScore update gently over time
     if (p.moisture < 24) {
-      p.health = Math.max(40, p.health - step * 0.25);
+      p.health = Math.max(40, p.health - step * 0.22);
     } else if (eco.moistureMatched && p.fertility >= 55) {
       p.health = Math.min(100, p.health + step * 0.18);
     }
@@ -862,7 +1244,7 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
       (eco.phMatched ? 1 : 0) +
       (p.fertility >= 70 ? 1 : 0);
     if (matchBonus >= 2) {
-      p.careScore = Math.min(100, p.careScore + step * 0.18 * matchBonus);
+      p.careScore = Math.min(100, p.careScore + step * 0.12 * matchBonus);
     }
 
     if (p.plantStage === 'seeding') {
@@ -870,13 +1252,28 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
     }
 
     if (p.plantStage === 'blooming') {
+      // 3x3 Beehive auto-pollinates blooming flowers!
+      if (nearby.hasBeehive && !p.poll) {
+        p.poll = true;
+        appendLog(p, state.day, '蜂箱蜜蜂轻盈访花，自动完成授粉！');
+        fx.push({ kind: 'pollinate', plotId: p.id, u: p.u, v: p.v });
+      }
+
       const speedMult = p.poll ? 2.0 : 1.0;
       p.bloomElapsedSec += step * speedMult;
       if (p.bloomElapsedSec >= sp.bloomToSeedSec) {
         p.plantStage = 'seeding';
-        recomputeStars(p);
-        appendLog(p, state.day, `花朵成熟结种，可采收「${sp.name}」种子。`);
-        fx.push({ kind: 'seeding', plotId: p.id, u: p.u, v: p.v, speciesId: sp.id });
+        recomputeStars(p, state);
+        const mutation = rollFieldMutation(state, p, sp, nearby);
+        if (mutation) {
+          p.pendingMutation = mutation;
+          const mLabel = formatMutantLabel(sp.name, mutation.colorVariant, mutation.trait);
+          appendLog(p, state.day, `✦ 田间自然变异！结出稀有「${mLabel}」花种！`);
+          fx.push({ kind: 'seeding', plotId: p.id, u: p.u, v: p.v, speciesId: sp.id, mutated: true });
+        } else {
+          appendLog(p, state.day, `花朵成熟结种，可采收「${sp.name}」种子。`);
+          fx.push({ kind: 'seeding', plotId: p.id, u: p.u, v: p.v, speciesId: sp.id });
+        }
       }
       continue;
     }
@@ -887,7 +1284,7 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
     p.plantStage = nextStage;
 
     if (nextStage !== prevStage) {
-      recomputeStars(p);
+      recomputeStars(p, state);
       if (nextStage === 'sprouting') {
         appendLog(p, state.day, `「${sp.name}」破土发芽，露出嫩绿芽尖。`);
         fx.push({ kind: 'sprout', plotId: p.id, u: p.u, v: p.v, speciesId: sp.id });
@@ -901,7 +1298,7 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
   return fx;
 }
 
-/** Manual "进入下一天" fast-forward button */
+/** Manual "进入下一天" fast-forward button (developer debug helper) */
 export function advanceNextDay(state: GameStateV5): ActionResult {
   const fx: FxEvent[] = [];
   state.day += 1;
@@ -911,11 +1308,11 @@ export function advanceNextDay(state: GameStateV5): ActionResult {
   state.res.wood += 3;
   state.res.stone += 3;
 
-  // Simulate half a day of ecological growth smoothly
+  // Simulate ecological growth smoothly
   const savedScale = state.scale;
   state.scale = 1;
-  const subStep = 12;
-  for (let t = 0; t < 48; t += subStep) {
+  const subStep = 15;
+  for (let t = 0; t < 90; t += subStep) {
     fx.push(...tickSimulation(state, subStep));
   }
   state.scale = savedScale;
@@ -927,28 +1324,81 @@ export function advanceNextDay(state: GameStateV5): ActionResult {
   };
 }
 
-/** Bounded offline progress catch-up when returning to the game */
+/** Bounded offline progress catch-up with rich Morning Report & Flower Spirit offline gardener */
 export function applyOfflineProgress(
   state: GameStateV5,
   nowMs: number,
   maxCapSec = MAX_OFFLINE_SEC,
-): { elapsedSec: number; fx: FxEvent[] } {
+): { elapsedSec: number; fx: FxEvent[]; report: OfflineReport } {
+  const emptyReport: OfflineReport = {
+    elapsedSec: 0,
+    bloomedCount: 0,
+    seedingCount: 0,
+    mutatedCount: 0,
+    beePollinatedCount: 0,
+    honeyCoins: 0,
+    gardenerHarvestedCount: 0,
+    sprinklerWateredCount: 0,
+  };
   const rawElapsed = Math.max(0, (nowMs - (state.lastSavedAt || nowMs)) / 1000);
   const clamped = Math.min(maxCapSec, rawElapsed);
-  if (clamped < 2) return { elapsedSec: 0, fx: [] };
+  if (clamped < 2) return { elapsedSec: 0, fx: [], report: emptyReport };
 
   const fx: FxEvent[] = [];
+  const report: OfflineReport = { ...emptyReport, elapsedSec: clamped };
   const savedScale = state.scale;
   state.scale = 1; // offline ticks run at 1x real-world pace
+
+  // Count plots covered by sprinklers
+  for (const p of Object.values(state.plots)) {
+    if (isZoneUnlocked(state, p.zoneId) && p.speciesId && getNearbyFacilities(state, p).hasSprinkler) {
+      report.sprinklerWateredCount++;
+    }
+  }
+
   let remaining = clamped;
   while (remaining > 0) {
     const chunk = Math.min(15, remaining);
-    fx.push(...tickSimulation(state, chunk));
+    // Flower Spirit assistant keeps planted flowers hydrated offline
+    if (state.upgrades?.gardenerUnlocked) {
+      for (const p of Object.values(state.plots)) {
+        if (isZoneUnlocked(state, p.zoneId) && p.speciesId && p.moisture < 65) {
+          p.moisture = 82;
+        }
+      }
+    }
+    const stepFx = tickSimulation(state, chunk);
+    for (const ev of stepFx) {
+      if (ev.kind === 'bloom') report.bloomedCount++;
+      else if (ev.kind === 'seeding') {
+        report.seedingCount++;
+        if (ev.mutated) report.mutatedCount++;
+      } else if (ev.kind === 'pollinate') report.beePollinatedCount++;
+      else if (ev.kind === 'honey') report.honeyCoins += ev.coins;
+    }
+    fx.push(...stepFx);
+
+    // Flower Spirit assistant auto-harvests unpollinated perennial blooms into Flower Basket
+    if (state.upgrades?.gardenerUnlocked) {
+      for (const p of Object.values(state.plots)) {
+        if (!isZoneUnlocked(state, p.zoneId) || p.plantStage !== 'blooming' || !p.speciesId) continue;
+        if (p.catalystApplied || p.poll) continue; // preserve blooms the player wants to cross-breed!
+        const sp = getSpecies(state, p.speciesId);
+        if (sp && sp.harvestMode === 'perennial') {
+          const hr = harvestPlot(state, p.id);
+          if (hr.ok) {
+            report.gardenerHarvestedCount++;
+            fx.push(...hr.fx);
+          }
+        }
+      }
+    }
     remaining -= chunk;
   }
+
   state.scale = savedScale;
   state.lastSavedAt = nowMs;
-  return { elapsedSec: clamped, fx };
+  return { elapsedSec: clamped, fx, report };
 }
 
 /** Helper summary for contextual UI */
@@ -960,9 +1410,19 @@ export function describePlotStatus(state: GameStateV5, plot: PlotCell): string {
       plot.plantStage === 'blooming' || plot.plantStage === 'seeding'
         ? ''
         : ` ${Math.round(plot.prog * 100)}%`;
-    return `${sp?.name ?? '花卉'} · ${st}${pct}`;
+    const baseName =
+      plot.colorVariant && plot.colorVariant !== 'natural'
+        ? formatMutantLabel(sp?.name ?? '花卉', plot.colorVariant, plot.trait ?? null)
+        : plot.trait
+          ? `${FLOWER_TRAIT_DEFS[plot.trait].icon}${sp?.name ?? '花卉'}`
+          : sp?.name ?? '花卉';
+    const mutTag = plot.plantStage === 'seeding' && plot.pendingMutation ? ' ★变异' : '';
+    return `${baseName} · ${st}${pct}${mutTag}`;
   }
-  if (plot.built === 'path_cobble') return '青石小径';
+  if (plot.built) {
+    const def = BUILD_CATALOG.find((b) => b.id === plot.built);
+    if (def && !isPlotPlantableBuilding(plot.built)) return def.name;
+  }
   if (plot.soilState === 'wilderness') return '未开垦草地';
   if (plot.soilState === 'cleared') return '已清理原土';
   return '已开垦沃土';
@@ -981,3 +1441,103 @@ export function getUnlockedZoneCount(state: GameStateV5): { open: number; total:
   }
   return { open, total };
 }
+
+/** Deterministic weather prediction aligned with tickSimulation day rollover */
+export function predictDayWeather(day: number): WeatherForecastItem {
+  const wRoll = hash2(day, 17, 3);
+  if (wRoll > 0.78) {
+    return {
+      day,
+      weather: 'rain',
+      label: '润泽细雨',
+      hint: '室外自动回湿 · 省水日',
+      isButterflyDay: false,
+    };
+  }
+  if (wRoll < 0.24) {
+    return {
+      day,
+      weather: 'sunny',
+      label: '蝶舞花信',
+      hint: '田间变异率 +20% · 授粉良机',
+      isButterflyDay: true,
+    };
+  }
+  return {
+    day,
+    weather: 'sunny',
+    label: '晴朗微风',
+    hint: '光照充足 · 适合开垦播种',
+    isButterflyDay: false,
+  };
+}
+
+export function getWeatherForecast(state: GameStateV5, days = 3): WeatherForecastItem[] {
+  const list: WeatherForecastItem[] = [];
+  for (let i = 0; i < days; i++) {
+    const targetDay = state.day + i;
+    const pred = predictDayWeather(targetDay);
+    if (i === 0) {
+      const actualWeather: Weather = state.weather;
+      if (actualWeather === 'rain') {
+        list.push({
+          day: targetDay,
+          weather: 'rain',
+          label: '润泽细雨',
+          hint: '室外自动回湿 · 省水日',
+          isButterflyDay: false,
+        });
+      } else {
+        list.push({ ...pred, weather: 'sunny' });
+      }
+    } else {
+      list.push(pred);
+    }
+  }
+  return list;
+}
+
+/** 14-day seasonal cycle flower show countdown */
+export function getSeasonShowCountdown(state: GameStateV5): SeasonShowInfo {
+  const seasonIndex = Math.floor((Math.max(1, state.day) - 1) / 14);
+  const dayInSeason = ((Math.max(1, state.day) - 1) % 14) + 1;
+  const daysRemaining = 14 - dayInSeason;
+  const alreadySubmitted = (state.seasonShows || []).some((s) => s.seasonIndex === seasonIndex);
+  return {
+    season: state.season,
+    seasonIndex,
+    dayInSeason,
+    daysRemaining,
+    isShowWindow: dayInSeason >= 13,
+    alreadySubmitted,
+  };
+}
+
+/** Tangible manor scenic prestige score (Sakurai #198: meaningful scale for progress) */
+export function computeScenicScore(state: GameStateV5): number {
+  let score = state.unlocked.length * 40;
+  let bloomingCount = 0;
+  let threeStarCount = 0;
+  let builtDecor = 0;
+  let autoCount = 0;
+  for (const p of Object.values(state.plots)) {
+    if (!isZoneUnlocked(state, p.zoneId)) continue;
+    if (p.plantStage === 'blooming' || p.plantStage === 'seeding') {
+      bloomingCount++;
+      if (p.stars === 3) threeStarCount++;
+    }
+    if (p.built === 'sprinkler' || p.built === 'beehive' || p.built === 'composter') autoCount++;
+    else if (p.built) builtDecor++;
+  }
+  const discovered = Object.values(state.journal).filter((j) => j.disc).length;
+  const mutants = Object.values(state.mutantJournal || {}).filter((j) => j.disc).length;
+  score +=
+    bloomingCount * 12 +
+    threeStarCount * 18 +
+    builtDecor * 22 +
+    autoCount * 28 +
+    discovered * 30 +
+    mutants * 35;
+  return score;
+}
+

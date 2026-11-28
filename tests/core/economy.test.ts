@@ -1,16 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buyCatalystWithPetals,
   buySeedPack,
   buySupply,
   canClaimStarterRescue,
   claimStarterRescue,
+  craftBouquet,
+  fulfillOrder,
   getFlowerUnitPrice,
   sellAllHarvested,
+  sellBouquet,
   sellHarvestedFlower,
+  submitSeasonFlowerShow,
+  unlockBlueprintWithPetals,
+  unlockGardenerAssistant,
   unlockZone,
+  upgradeToolTier,
 } from '../../src/core/economy';
 import { createNewHomesteadState } from '../../src/core/saveManager';
-import { harvestPlot } from '../../src/core/simulation';
+import {
+  computeScenicScore,
+  getSeasonShowCountdown,
+  getWeatherForecast,
+  harvestPlot,
+} from '../../src/core/simulation';
 
 describe('V1.1 Economy Loop, Star Pricing, Expansion & Soft-Lock Protection', () => {
   it('harvesting ONLY deposits into warehouse without double-granting coins; selling yields star-scaled revenue', () => {
@@ -92,5 +105,120 @@ describe('V1.1 Economy Loop, Star Pricing, Expansion & Soft-Lock Protection', ()
     expect(rescue.ok).toBe(true);
     expect(s.seeds.cosmos).toBe(3);
     expect(canClaimStarterRescue(s)).toBe(false);
+  });
+
+  it('P0: refreshes fulfilled florist orders dynamically, scales bouquets by star quality, and supports direct bouquet sale', () => {
+    const s = createNewHomesteadState(1000);
+    // Low-star vs high-star bouquet comparison
+    s.harvested = { cosmos: 2, lavender: 2, rose: 2 };
+    s.harvestedStars = { cosmos: [1, 0, 1], lavender: [1, 0, 1], rose: [1, 0, 1] };
+
+    // First bouquet consumes highest stars (3★ each)
+    expect(craftBouquet(s, ['cosmos', 'lavender', 'rose']).ok).toBe(true);
+    // Second bouquet consumes remaining 1★ flowers
+    expect(craftBouquet(s, ['cosmos', 'lavender', 'rose']).ok).toBe(true);
+    expect(s.bouquets.length).toBe(2);
+    const lowStarBq = s.bouquets[0];
+    const highStarBq = s.bouquets[1];
+    expect(highStarBq.score).toBeGreaterThan(lowStarBq.score);
+    expect(highStarBq.val).toBeGreaterThan(lowStarBq.val);
+
+    // Direct bouquet sale removes bouquet and pays its full val
+    const coinsBeforeSell = s.res.coins;
+    const sellBqRes = sellBouquet(s, lowStarBq.uid);
+    expect(sellBqRes.ok).toBe(true);
+    expect(s.res.coins).toBe(coinsBeforeSell + lowStarBq.val);
+    expect(s.bouquets.length).toBe(1);
+
+    // Fulfilling order o1 removes o1 and replenishes a fresh dynamic order (total stays 3)
+    const oldOrderId = s.orders[0].id;
+    const petalsBefore = s.res.petals;
+    const fulRes = fulfillOrder(s, oldOrderId, highStarBq.uid);
+    expect(fulRes.ok).toBe(true);
+    expect(s.res.petals).toBeGreaterThan(petalsBefore);
+    expect(s.orders.length).toBe(3);
+    expect(s.orders.some((o) => o.id === oldOrderId)).toBe(false);
+    // Cannot re-fulfill same old order ID
+    expect(fulfillOrder(s, oldOrderId, highStarBq.uid).ok).toBe(false);
+  });
+
+  it('P0: provides opening swipeable bloom cluster, 3-day weather forecast, season show countdown, and scenic score', () => {
+    const s = createNewHomesteadState(1000);
+    const bloomingCount = Object.values(s.plots).filter((p) => p.plantStage === 'blooming').length;
+    const threeStarCount = Object.values(s.plots).filter((p) => p.plantStage === 'blooming' && p.stars === 3).length;
+    expect(bloomingCount).toBeGreaterThanOrEqual(6);
+    expect(threeStarCount).toBeGreaterThanOrEqual(1);
+    expect(s.quests.length).toBeGreaterThanOrEqual(8);
+
+    const forecast = getWeatherForecast(s, 3);
+    expect(forecast.length).toBe(3);
+    expect(forecast[0].day).toBe(s.day);
+    expect(forecast[1].day).toBe(s.day + 1);
+
+    const show = getSeasonShowCountdown(s);
+    expect(show.dayInSeason).toBe(1);
+    expect(show.daysRemaining).toBe(13);
+    expect(show.isShowWindow).toBe(false);
+
+    s.day = 13;
+    expect(getSeasonShowCountdown(s).isShowWindow).toBe(true);
+    expect(computeScenicScore(s)).toBeGreaterThan(100);
+  });
+
+  it('P1: supports Petal Atelier Shop purchases (blueprints, catalyst, tool tiers, Flower Spirit)', () => {
+    const s = createNewHomesteadState(1000);
+    s.res.petals = 200;
+
+    // Unlock sprinkler blueprint
+    expect(unlockBlueprintWithPetals(s, 'sprinkler').ok).toBe(true);
+    expect(s.upgrades.blueprints).toContain('sprinkler');
+    expect(unlockBlueprintWithPetals(s, 'sprinkler').ok).toBe(false); // idempotent guard
+
+    // Buy genetic catalyst pack (+3)
+    const catBefore = s.res.catalyst || 0;
+    expect(buyCatalystWithPetals(s).ok).toBe(true);
+    expect(s.res.catalyst).toBe(catBefore + 3);
+
+    // Upgrade tool tier 1 -> 2 -> 3
+    s.res.coins = 3000;
+    expect(s.upgrades.toolTier).toBe(1);
+    expect(upgradeToolTier(s).ok).toBe(true);
+    expect(s.upgrades.toolTier).toBe(2);
+    expect(upgradeToolTier(s).ok).toBe(true);
+    expect(s.upgrades.toolTier).toBe(3);
+    expect(upgradeToolTier(s).ok).toBe(false); // capped at tier 3
+
+    // Unlock Flower Spirit offline gardener
+    expect(s.upgrades.gardenerUnlocked).toBe(false);
+    expect(unlockGardenerAssistant(s).ok).toBe(true);
+    expect(s.upgrades.gardenerUnlocked).toBe(true);
+  });
+
+  it('P2: recognizes bouquet palette/aroma themes and awards Season Flower Show medals & rewards', () => {
+    const s = createNewHomesteadState(1000);
+    // Craft an aromatic + cool-toned bouquet (lavender + hydrangea + lily)
+    s.harvested = { lavender: 1, hydrangea: 1, lily: 1 };
+    s.harvestedStars = { lavender: [0, 0, 1], hydrangea: [0, 0, 1], lily: [0, 0, 1] };
+    expect(craftBouquet(s, ['lavender', 'hydrangea', 'lily']).ok).toBe(true);
+    const bq = s.bouquets[0];
+    expect(bq.themeLabel).toBeTruthy();
+    expect(bq.score).toBeGreaterThanOrEqual(90);
+    expect(bq.val).toBeGreaterThan(220);
+
+    // Outside Day 13-14 show window -> blocked
+    expect(submitSeasonFlowerShow(s, bq.uid).ok).toBe(false);
+
+    // Inside Day 13-14 show window -> submits bouquet, awards medal, coins & petals, prevents double submit
+    s.day = 13;
+    const coinsBefore = s.res.coins;
+    const petalsBefore = s.res.petals;
+    const showRes = submitSeasonFlowerShow(s, bq.uid);
+    expect(showRes.ok).toBe(true);
+    expect(s.seasonShows.length).toBe(1);
+    expect(s.res.coins).toBeGreaterThan(coinsBefore);
+    expect(s.res.petals).toBeGreaterThan(petalsBefore);
+    expect(s.bouquets.length).toBe(0);
+    expect(getSeasonShowCountdown(s).alreadySubmitted).toBe(true);
+    expect(submitSeasonFlowerShow(s, bq.uid).ok).toBe(false);
   });
 });

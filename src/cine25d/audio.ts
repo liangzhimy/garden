@@ -163,7 +163,16 @@ export class GardenAudio {
     this.playTone([280, 370], 'sine', 0.08, 0.028);
   }
 
-  public playTill(): void {
+  public playTill(swipeIndex = 0): void {
+    const now = performance.now();
+    if (swipeIndex > 0) {
+      if (now - this.lastSwipeAt < 50) return;
+      this.lastSwipeAt = now;
+      const hz = 140 + Math.min(8, swipeIndex) * 18;
+      this.playNoise(0.08, 360 + Math.min(8, swipeIndex) * 35, 0.044);
+      this.playTone([hz, hz * 0.72], 'triangle', 0.075, 0.042, 0.025);
+      return;
+    }
     this.playNoise(0.11, 340, 0.052);
     this.playTone([160, 96], 'triangle', 0.10, 0.05);
   }
@@ -174,7 +183,7 @@ export class GardenAudio {
       if (now - this.lastSwipeAt < 55) return;
       this.lastSwipeAt = now;
       const hz = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, swipeIndex % PENTATONIC_HZ.length)];
-      this.playTone([hz], 'sine', 0.07, 0.03);
+      this.playTone([hz], 'sine', 0.07, 0.032);
       return;
     }
     this.playNoise(0.06, 1200, 0.024);
@@ -185,12 +194,13 @@ export class GardenAudio {
     this.playTone([440, 587, 740], 'sine', 0.11, 0.032, 0.035);
   }
 
-  public playWater(): void {
+  public playWater(swipeIndex = 0): void {
     const now = performance.now();
-    if (now - this.lastSwipeAt < 65) return;
+    if (now - this.lastSwipeAt < 60) return;
     this.lastSwipeAt = now;
-    this.playNoise(0.15, 1750, 0.034);
-    this.playTone([460, 660, 820], 'sine', 0.08, 0.026, 0.035);
+    const climb = Math.min(7, swipeIndex) * 38;
+    this.playNoise(0.12, 1750 + climb * 2, 0.034);
+    this.playTone([460 + climb, 660 + climb], 'sine', 0.08, 0.028, 0.03);
   }
 
   public playFertilize(): void {
@@ -206,9 +216,38 @@ export class GardenAudio {
     this.playTone([523, 659, 784, 988], 'triangle', 0.16, 0.032, 0.04);
   }
 
-  public playHarvest(): void {
-    this.playNoise(0.08, 1600, 0.026);
-    this.playTone([523, 659, 784, 1046], 'sine', 0.14, 0.038, 0.038);
+  public playHarvest(swipeIndex = 0, stars: 1 | 2 | 3 = 1): void {
+    const now = performance.now();
+    if (swipeIndex > 0) {
+      if (now - this.lastSwipeAt < 48) return;
+      this.lastSwipeAt = now;
+      const idx = Math.min(PENTATONIC_HZ.length - 1, swipeIndex % PENTATONIC_HZ.length);
+      const base = PENTATONIC_HZ[idx] * 1.25;
+      this.playNoise(0.05, 1900, 0.022);
+      if (stars === 3) {
+        this.playTone([base, base * 1.25, base * 1.5], 'triangle', 0.11, 0.04, 0.028);
+      } else {
+        this.playTone([base, base * 1.25], 'sine', 0.085, 0.036, 0.025);
+      }
+      return;
+    }
+    this.playNoise(0.07, 1600, 0.026);
+    if (stars === 3) {
+      this.playTone([587, 740, 880, 1175], 'triangle', 0.14, 0.044, 0.032);
+    } else {
+      this.playTone([523, 659, 784, 1046], 'sine', 0.12, 0.038, 0.034);
+    }
+  }
+
+  /** Joyous staggered pentatonic cascade for batch harvests */
+  public playHarvestCascade(count: number): void {
+    const notes = Math.min(6, Math.max(1, count));
+    const freqs: number[] = [];
+    for (let i = 0; i < notes; i++) {
+      freqs.push(PENTATONIC_HZ[i % PENTATONIC_HZ.length] * 1.35);
+    }
+    this.playNoise(0.08, 1700, 0.026);
+    this.playTone(freqs, 'triangle', 0.11, 0.038, 0.045);
   }
 
   public playTransplant(): void {
@@ -217,11 +256,16 @@ export class GardenAudio {
   }
 
   public playSell(): void {
-    this.playTone([659, 880, 1175], 'triangle', 0.12, 0.04, 0.045);
+    this.playTone([659, 880, 1175], 'triangle', 0.12, 0.042, 0.04);
+  }
+
+  /** Warm celebratory praise chord (Sakurai #095) */
+  public playPraise(): void {
+    this.playTone([523, 659, 784, 1046, 1318], 'triangle', 0.18, 0.046, 0.042);
   }
 
   public playFanfare(): void {
-    this.playTone([440, 554, 659, 880], 'triangle', 0.22, 0.048, 0.055);
+    this.playTone([440, 554, 659, 880, 1109], 'triangle', 0.22, 0.048, 0.052);
   }
 
   public playHearthPuff(): void {

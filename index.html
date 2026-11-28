@@ -378,6 +378,83 @@
       box-shadow: 0 8px 20px rgba(0,0,0,0.38);
     }
     .toast.err { border-color: rgba(230, 128, 120, 0.65); color: #ffd4d0; }
+
+    /* ===== P0 BADGES, FORECAST CARD & PRAISE CELEBRATION RIBBON ===== */
+    .quick-orb { position: relative; }
+    .orb-badge {
+      position: absolute; top: -3px; right: -3px; min-width: 19px; height: 19px; padding: 0 5px;
+      border-radius: 999px; background: linear-gradient(180deg, #e57c68, #c45242);
+      border: 1.5px solid #fff3dc; color: #fff; font-size: 10px; font-weight: 700;
+      display: inline-grid; place-items: center; font-variant-numeric: tabular-nums;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.42);
+    }
+    .orb-badge.gold { background: linear-gradient(180deg, #e7be58, #ba8926); color: #1e180c; }
+    .quick-orb.pulse {
+      border-color: rgba(246, 222, 152, 0.85);
+      box-shadow: 0 0 0 2px rgba(246, 222, 152, 0.18), 0 6px 20px rgba(0,0,0,0.32);
+    }
+    .dock-item { position: relative; }
+    .dock-dot {
+      position: absolute; top: 8px; right: 16px; width: 7px; height: 7px; border-radius: 50%;
+      background: #f6ce6e; box-shadow: 0 0 8px rgba(246, 206, 110, 0.85);
+    }
+    .quest-pill.has-ready {
+      border-color: rgba(214, 240, 178, 0.72);
+      box-shadow: 0 0 14px rgba(154, 206, 108, 0.24), 0 6px 20px rgba(0,0,0,0.28);
+    }
+    .q-progress {
+      width: 100%; height: 3px; border-radius: 999px; background: rgba(255,255,255,0.12);
+      overflow: hidden; margin-top: 4px;
+    }
+    .q-progress-fill {
+      display: block; height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #a7c984, #f0d78c);
+      transition: width 0.25s ease;
+    }
+    .q-reward-hint { font-size: 9.5px; color: var(--gold); opacity: 0.88; margin-top: 2px; }
+    .forecast-list { display: flex; flex-direction: column; gap: 6px; }
+    .fc-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,0.06);
+      font-size: 11px;
+    }
+    .fc-row.today { background: rgba(234, 210, 156, 0.14); border: 1px solid rgba(234, 210, 156, 0.32); }
+    .fc-day { color: var(--gold); font-weight: 600; white-space: nowrap; }
+    .fc-lbl { color: var(--text); font-weight: 500; }
+    .fc-hint { font-size: 9.5px; color: var(--sub); }
+    .show-banner {
+      padding: 6px 8px; border-radius: 10px; background: rgba(154, 186, 104, 0.16);
+      border: 1px solid rgba(196, 228, 146, 0.34); font-size: 10.5px; color: #e2f4c4;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    }
+    .scenic-tag {
+      font-size: 9.5px; color: #e5d8a8; opacity: 0.9; display: inline-flex; align-items: center; gap: 3px;
+    }
+    .cur-pill.pop { transform: scale(1.08); border-color: var(--gold-ring); transition: transform 0.14s ease; }
+
+    .praise-layer {
+      position: absolute; top: 118px; left: 50%; transform: translateX(-50%); z-index: 58;
+      pointer-events: none; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    }
+    .praise-card {
+      padding: 9px 18px; border-radius: 16px;
+      background: linear-gradient(135deg, rgba(46, 40, 22, 0.95), rgba(26, 32, 22, 0.95));
+      border: 1.5px solid rgba(248, 224, 152, 0.85);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 24px rgba(244, 214, 130, 0.28);
+      text-align: center; animation: praisePop 2.4s cubic-bezier(0.2, 0.9, 0.25, 1) forwards;
+    }
+    .praise-title {
+      font-family: var(--serif); font-size: 14.5px; font-weight: 700; color: #fff1bf;
+      letter-spacing: 0.05em;
+    }
+    .praise-sub { font-size: 11px; color: #d8ecc0; margin-top: 2px; }
+    @keyframes praisePop {
+      0% { opacity: 0; transform: translateY(10px) scale(0.86); }
+      14% { opacity: 1; transform: translateY(0) scale(1.04); }
+      24% { transform: translateY(0) scale(1); }
+      82% { opacity: 1; transform: translateY(0) scale(1); }
+      100% { opacity: 0; transform: translateY(-10px) scale(0.96); }
+    }
   </style>
 </head>
 <body>
@@ -391,6 +468,7 @@
   <nav id="hud-bottom" class="hud-bottom"></nav>
   <section id="sheet" class="sheet hidden"></section>
   <div id="backdrop" class="backdrop hidden"><div id="modal" class="modal"></div></div>
+  <div id="praise-layer" class="praise-layer"></div>
   <div id="toasts" class="toasts"></div>
 </div>
 <script type="module" src="/src/cine25d_preview.ts"></script>

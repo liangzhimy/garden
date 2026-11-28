@@ -1,5 +1,9 @@
+import { BALANCE } from './balance';
 import type {
   BuildCatalogDef,
+  BuiltKind,
+  FlowerColorVariant,
+  FlowerTrait,
   PlantStage,
   SpeciesDef,
   SunlightBand,
@@ -91,7 +95,116 @@ export function sunlightToBand(sunlight: number): SunlightBand {
 
 export const STAR_PRICE_MULTIPLIERS: readonly [number, number, number] = [1.0, 1.35, 1.8];
 
-/** Data-driven botanical species catalog with distinct growth curves, care & harvest modes */
+export const DEFAULT_BLUEPRINTS: BuiltKind[] = [
+  'bed_stone',
+  'trellis_arch',
+  'bed_wood',
+  'fence_wood',
+  'path_cobble',
+  'lantern',
+];
+
+export interface ColorVariantDef {
+  id: FlowerColorVariant;
+  name: string;
+  filter: string;
+  glow: string;
+  priceMult: number;
+}
+
+export const COLOR_VARIANT_DEFS: Record<FlowerColorVariant, ColorVariantDef> = {
+  natural: { id: 'natural', name: '原色', filter: 'none', glow: 'rgba(255,244,200,0.4)', priceMult: 1.0 },
+  frost_blue: { id: 'frost_blue', name: '冰雾蓝', filter: 'hue-rotate(175deg) saturate(1.18) brightness(1.04)', glow: 'rgba(146,214,255,0.65)', priceMult: 1.35 },
+  sunset_gold: { id: 'sunset_gold', name: '落霞金', filter: 'hue-rotate(24deg) saturate(1.32) brightness(1.06)', glow: 'rgba(255,212,118,0.72)', priceMult: 1.40 },
+  twilight_violet: { id: 'twilight_violet', name: '暮光紫', filter: 'hue-rotate(255deg) saturate(1.22) brightness(1.02)', glow: 'rgba(206,162,255,0.68)', priceMult: 1.45 },
+  blush_sakura: { id: 'blush_sakura', name: '绯樱粉', filter: 'hue-rotate(-22deg) saturate(1.25) brightness(1.06)', glow: 'rgba(255,186,212,0.68)', priceMult: 1.35 },
+  lunar_white: { id: 'lunar_white', name: '月影白', filter: 'saturate(0.28) brightness(1.18)', glow: 'rgba(242,248,255,0.75)', priceMult: 1.50 },
+};
+
+export const MUTABLE_COLORS: readonly FlowerColorVariant[] = [
+  'frost_blue',
+  'sunset_gold',
+  'twilight_violet',
+  'blush_sakura',
+  'lunar_white',
+];
+
+export interface FlowerTraitDef {
+  id: FlowerTrait;
+  name: string;
+  icon: string;
+  priceMult: number;
+  extraYield: number;
+  bouquetBonus: number;
+  desc: string;
+}
+
+export const FLOWER_TRAIT_DEFS: Record<FlowerTrait, FlowerTraitDef> = {
+  dew_shimmer: {
+    id: 'dew_shimmer',
+    name: '晨露微光',
+    icon: '✨',
+    priceMult: 1.4,
+    extraYield: 0,
+    bouquetBonus: 4,
+    desc: '花瓣凝结微光晨露，采收享额外溢价。',
+  },
+  nocturnal_glow: {
+    id: 'nocturnal_glow',
+    name: '夜光花瓣',
+    icon: '🌙',
+    priceMult: 1.6,
+    extraYield: 0,
+    bouquetBonus: 8,
+    desc: '暮色灯夜下散发柔美荧光，珍藏级高价花材。',
+  },
+  twin_bloom: {
+    id: 'twin_bloom',
+    name: '双生重瓣',
+    icon: '🌸',
+    priceMult: 1.15,
+    extraYield: 1,
+    bouquetBonus: 4,
+    desc: '花茎并蒂双花，采收额外多得 +1 枝鲜花。',
+  },
+  sweet_aroma: {
+    id: 'sweet_aroma',
+    name: '沁心香氛',
+    icon: '🍃',
+    priceMult: 1.25,
+    extraYield: 0,
+    bouquetBonus: 15,
+    desc: '香气馥郁清幽，包扎花束大幅提升契合度。',
+  },
+};
+
+export const ALL_TRAITS: readonly FlowerTrait[] = [
+  'dew_shimmer',
+  'nocturnal_glow',
+  'twin_bloom',
+  'sweet_aroma',
+];
+
+export function makeMutantKey(
+  speciesId: string,
+  colorVariant: FlowerColorVariant,
+  trait: FlowerTrait | null,
+): string {
+  return `${speciesId}__${colorVariant}__${trait ?? 'plain'}`;
+}
+
+export function formatMutantLabel(
+  speciesName: string,
+  colorVariant: FlowerColorVariant,
+  trait: FlowerTrait | null,
+): string {
+  const c = colorVariant !== 'natural' ? COLOR_VARIANT_DEFS[colorVariant].name : '';
+  const t = trait ? `${FLOWER_TRAIT_DEFS[trait].icon}${FLOWER_TRAIT_DEFS[trait].name}` : '';
+  const shortSp = speciesName.length > 4 ? speciesName.slice(-3) : speciesName;
+  return [c, t, shortSp].filter(Boolean).join('·');
+}
+
+/** Data-driven botanical species catalog with medium-pace 2–5 min growth curves, distinct seasons, palettes & personalities */
 export const BASE_SPECIES: SpeciesDef[] = [
   {
     id: 'cosmos',
@@ -102,9 +215,11 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [45, 82],
     preferredPh: [6.2, 7.3],
-    seasonTxt: '5–10月（多季）',
-    dur: 18,
-    bloomToSeedSec: 26,
+    preferredSeasons: ['spring', 'summer', 'autumn'],
+    palette: 'pastel',
+    seasonTxt: '春夏秋（速生起盘）',
+    dur: 120,
+    bloomToSeedSec: 150,
     fertilityCost: 10,
     harvestMode: 'single',
     baseFlowerYield: 1,
@@ -113,7 +228,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 36,
     rarity: 1,
     budHueDeg: -8,
-    desc: '象牙白与樱粉交织的浪漫田园花境，生长轻盈迅捷，最适合新手开荒起盘。',
+    desc: '轻盈迅捷的 2 分钟速生花，开荒回本主力，极易出 3★ 晨露佳品。',
   },
   {
     id: 'lavender',
@@ -124,9 +239,12 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [35, 72],
     preferredPh: [6.5, 7.6],
-    seasonTxt: '5–9月（多季）',
-    dur: 24,
-    bloomToSeedSec: 32,
+    preferredSeasons: ['spring', 'summer'],
+    palette: 'cool',
+    aromatic: true,
+    seasonTxt: '春夏（耐旱复花）',
+    dur: 210,
+    bloomToSeedSec: 200,
     fertilityCost: 12,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
@@ -135,7 +253,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 44,
     rarity: 1,
     budHueDeg: 255,
-    desc: '蓝紫穗状花序随风轻摇，耐旱多年生，采收后保留根株持续复花。',
+    desc: '耐旱多年生芳香花穗，采收后保留根株半时复花，自带花艺香氛加成。',
   },
   {
     id: 'sunflower',
@@ -146,18 +264,20 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [50, 86],
     preferredPh: [6.0, 7.4],
-    seasonTxt: '6–8月（夏季）',
-    dur: 26,
-    bloomToSeedSec: 28,
-    fertilityCost: 16,
+    preferredSeasons: ['summer', 'autumn'],
+    palette: 'warm',
+    seasonTxt: '夏秋（重肥高产）',
+    dur: 220,
+    bloomToSeedSec: 190,
+    fertilityCost: 20,
     harvestMode: 'single',
     baseFlowerYield: 1,
-    seedHarvestYield: [2, 4],
+    seedHarvestYield: [3, 4],
     seedPrice: 22,
     sellPrice: 58,
     rarity: 1,
     budHueDeg: 38,
-    desc: '温暖琥珀金花盘与深橄榄叶，喜强光与肥沃土壤，结种期花种丰产。',
+    desc: '喜强光重肥，结种期种子丰产；搭橡木堆肥箱可保持连作高产。',
   },
   {
     id: 'tulip',
@@ -168,9 +288,11 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [52, 85],
     preferredPh: [6.2, 7.2],
-    seasonTxt: '3–5月（春季）',
-    dur: 22,
-    bloomToSeedSec: 30,
+    preferredSeasons: ['spring'],
+    palette: 'warm',
+    seasonTxt: '春季当令（温室反季暴利）',
+    dur: 140,
+    bloomToSeedSec: 160,
     fertilityCost: 14,
     harvestMode: 'single',
     baseFlowerYield: 1,
@@ -179,7 +301,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 62,
     rarity: 2,
     budHueDeg: 14,
-    desc: '蜜桃与奶油渐层的优雅球根花，晨露下温润通透，利润率出色。',
+    desc: '春季生长极快且利润率出色；反季移入玻璃温室培育享 1.35× 稀缺溢价。',
   },
   {
     id: 'rose',
@@ -190,9 +312,12 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [55, 88],
     preferredPh: [6.0, 7.0],
-    seasonTxt: '4–10月（多季）',
-    dur: 32,
-    bloomToSeedSec: 36,
+    preferredSeasons: ['spring', 'summer', 'autumn'],
+    palette: 'pastel',
+    aromatic: true,
+    seasonTxt: '三季复花（花架双倍产）',
+    dur: 260,
+    bloomToSeedSec: 240,
     fertilityCost: 16,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
@@ -201,7 +326,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 74,
     rarity: 2,
     budHueDeg: 4,
-    desc: '古典重瓣杏粉月季，暖阳下呈现柔和丝绒光泽，灌木多季复花。',
+    desc: '古典重瓣香氛灌木，配「月季花架」可享双倍花量产出。',
   },
   {
     id: 'hydrangea',
@@ -212,9 +337,11 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'partial',
     preferredMoisture: [62, 96],
     preferredPh: [5.4, 7.5],
-    seasonTxt: '6–9月（春夏）',
-    dur: 30,
-    bloomToSeedSec: 36,
+    preferredSeasons: ['summer'],
+    palette: 'cool',
+    seasonTxt: '夏季（pH 蓝粉变色）',
+    dur: 240,
+    bloomToSeedSec: 220,
     fertilityCost: 15,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
@@ -223,7 +350,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 72,
     rarity: 2,
     budHueDeg: 205,
-    desc: '喜润泽半日照，随土壤 pH 自然变色：微酸呈雾蓝，微碱呈暮粉。',
+    desc: '微酸土呈雾蓝、微碱土呈暮粉；木质花箱可定色，月季花架享双倍产。',
   },
   {
     id: 'anemone',
@@ -234,9 +361,11 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'partial',
     preferredMoisture: [56, 88],
     preferredPh: [6.2, 7.2],
-    seasonTxt: '春秋冬季',
-    dur: 38,
-    bloomToSeedSec: 40,
+    preferredSeasons: ['autumn', 'winter'],
+    palette: 'ivory',
+    seasonTxt: '秋冬珍品（耐寒高价）',
+    dur: 310,
+    bloomToSeedSec: 260,
     fertilityCost: 18,
     harvestMode: 'single',
     baseFlowerYield: 1,
@@ -245,7 +374,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 102,
     rarity: 3,
     budHueDeg: 225,
-    desc: '丝绒象牙花瓣包裹深蓝墨蕊，高级花艺主角花材，喜半日照沃土。',
+    desc: '越冷越挺拔的秋冬高价主角花材，搭配暖阳系花材可扎出撞色典藏束。',
   },
   {
     id: 'lily',
@@ -256,9 +385,12 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'shade',
     preferredMoisture: [65, 95],
     preferredPh: [5.6, 6.8],
-    seasonTxt: '4–6月（春季）',
-    dur: 42,
-    bloomToSeedSec: 44,
+    preferredSeasons: ['spring', 'autumn'],
+    palette: 'ivory',
+    aromatic: true,
+    seasonTxt: '春秋林荫（微酸芳香）',
+    dur: 340,
+    bloomToSeedSec: 280,
     fertilityCost: 20,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
@@ -267,7 +399,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 118,
     rarity: 3,
     budHueDeg: 92,
-    desc: '垂挂如风铃的洁白小花，偏爱樱树林荫的柔和散射光与微酸湿润土壤。',
+    desc: '樱树林荫微酸土的精灵香花，高星与花艺香氛评分极佳。',
   },
 ];
 
@@ -280,7 +412,7 @@ export const BUILD_CATALOG: BuildCatalogDef[] = [
     coins: 120,
     wood: 0,
     stone: 5,
-    desc: '苔藓乡村青石花台，落地自动整地并加速 +15%。',
+    desc: '保肥沃土（收获耗肥减半）且养护评分 +15，极易出 3★ 极品花。',
   },
   {
     id: 'trellis_arch',
@@ -290,7 +422,7 @@ export const BUILD_CATALOG: BuildCatalogDef[] = [
     coins: 150,
     wood: 5,
     stone: 1,
-    desc: '木质人字攀援花架，为花田增添立体层次与 +15% 增速。',
+    desc: '立体攀援花架，月季/绣球/杂交灌木类采收享 2× 双倍产出！',
   },
   {
     id: 'bed_wood',
@@ -300,27 +432,46 @@ export const BUILD_CATALOG: BuildCatalogDef[] = [
     coins: 90,
     wood: 4,
     stone: 0,
-    desc: '温润雪松矮木花箱，可点缀在任意草坪与庭院。',
+    desc: '可放于任意草坪直接种花，且锁住土壤 pH（绣球定色神器）。',
   },
   {
-    id: 'fence_wood',
-    name: '木质围栏',
-    imgKey: 'pr_fence_wood',
-    cat: 'decor',
-    coins: 35,
-    wood: 2,
-    stone: 0,
-    desc: '自然风化乡村矮栏，自由围合花田并可随时拆除。',
-  },
-  {
-    id: 'path_cobble',
-    name: '青石小径',
-    imgKey: 'tex_cobble',
-    cat: 'decor',
-    coins: 30,
-    wood: 0,
+    id: 'composter',
+    name: '橡木堆肥箱',
+    imgKey: 'pr_bed_wood',
+    cat: 'auto',
+    coins: 140,
+    wood: 6,
     stone: 2,
-    desc: '纤窄苔藓石板小路，与自然草地柔和衔接。',
+    requiresBlueprint: true,
+    blueprintPetals: BALANCE.petalShop.composterBlueprintPetals,
+    radius: 1,
+    desc: '【3×3 自动回肥】持续滋养周围 9 格沃土，彻底告别地力枯竭。',
+  },
+  {
+    id: 'sprinkler',
+    name: '青铜喷淋器',
+    imgKey: 'pr_lantern',
+    cat: 'auto',
+    coins: 220,
+    wood: 2,
+    stone: 8,
+    requiresBlueprint: true,
+    blueprintPetals: BALANCE.petalShop.sprinklerBlueprintPetals,
+    radius: 1,
+    desc: '【3×3 自动保湿】恒定维持周围 9 格最佳湿度，解放双手。',
+  },
+  {
+    id: 'beehive',
+    name: '木制蜂箱',
+    imgKey: 'pr_bed_stone',
+    cat: 'auto',
+    coins: 260,
+    wood: 8,
+    stone: 3,
+    requiresBlueprint: true,
+    blueprintPetals: BALANCE.petalShop.beehiveBlueprintPetals,
+    radius: 1,
+    desc: '【3×3 自动授粉+产蜜】盛花自动授粉、田间变异率大增、定时产百花蜜。',
   },
   {
     id: 'lantern',
@@ -330,7 +481,28 @@ export const BUILD_CATALOG: BuildCatalogDef[] = [
     coins: 80,
     wood: 1,
     stone: 2,
-    desc: '复古黑铁庭院路灯，暖阳与夜色下散发琥珀柔光。',
+    radius: 1,
+    desc: '【3×3 夜间补光】夜色/阴雨不降光照，招萤火虫提升稀有词条概率。',
+  },
+  {
+    id: 'fence_wood',
+    name: '木质围栏',
+    imgKey: 'pr_fence_wood',
+    cat: 'decor',
+    coins: 35,
+    wood: 2,
+    stone: 0,
+    desc: '乡村矮栏，提升庄园景致分并按比例加成所有委托小费。',
+  },
+  {
+    id: 'path_cobble',
+    name: '青石小径',
+    imgKey: 'tex_cobble',
+    cat: 'decor',
+    coins: 30,
+    wood: 0,
+    stone: 2,
+    desc: '苔藓石板小路，连片铺设提升庄园景致分与花展评定。',
   },
 ];
 

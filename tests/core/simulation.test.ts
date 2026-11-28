@@ -3,7 +3,9 @@ import { ZONES } from '../../src/core/catalog';
 import { createNewHomesteadState } from '../../src/core/saveManager';
 import {
   adjustSoilPh,
+  applyCatalyst,
   applyOfflineProgress,
+  buildOnPlot,
   clearWilderness,
   computePlotEcology,
   DAY_DURATION_SEC,
@@ -14,6 +16,7 @@ import {
   pollinatePlot,
   prunePlot,
   restoreMeadowPlot,
+  sowMutantSeed,
   sowPlot,
   tickSimulation,
   tillPlot,
@@ -114,8 +117,8 @@ describe('V1.1 & V1.2 Headless Soil, Reclamation, 7-Stage Lifecycle, Transplant,
     const observedStages = new Set<string>();
     observedStages.add(s.plots[annualId].plantStage!);
 
-    // Step in small increments to verify every intermediate stage is visited in order
-    for (let i = 0; i < 60; i++) {
+    // Step in small increments to verify every intermediate stage is visited in order (medium-pace 2-5 min cycle)
+    for (let i = 0; i < 220; i++) {
       tickSimulation(s, 1.0);
       if (s.plots[annualId].plantStage) observedStages.add(s.plots[annualId].plantStage!);
       if (s.plots[annualId].plantStage === 'growing' && !s.plots[annualId].pruned) {
@@ -133,7 +136,7 @@ describe('V1.1 & V1.2 Headless Soil, Reclamation, 7-Stage Lifecycle, Transplant,
 
     // Let cosmos pollinate and advance into `seeding` stage, then harvest seeds!
     expect(pollinatePlot(s, annualId).ok).toBe(true);
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 240; i++) {
       tickSimulation(s, 1.0);
       if (s.plots[annualId].plantStage === 'seeding') break;
     }
@@ -148,7 +151,7 @@ describe('V1.1 & V1.2 Headless Soil, Reclamation, 7-Stage Lifecycle, Transplant,
     expect(s.plots[annualId].speciesId).toBeNull(); // annual resets to empty tilled soil
 
     // Advance perennial lavender to blooming and harvest fresh flowers -> regrows at `growing` stage!
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 240; i++) {
       if (s.plots[perennialId].plantStage === 'blooming') break;
       tickSimulation(s, 1.0);
     }
@@ -211,4 +214,134 @@ describe('V1.1 & V1.2 Headless Soil, Reclamation, 7-Stage Lifecycle, Transplant,
     expect(offline.elapsedSec).toBe(7200);
     expect(s.plots['bed_center_2_3'].plantStage).toBe('seeding');
   });
+
+  it('P1: enforces blueprints, runs 3x3 sprinkler/composter/beehive automation, and differentiates beds', () => {
+    const s = createNewHomesteadState(1000);
+    s.res.coins = 2000;
+    s.res.wood = 50;
+    s.res.stone = 50;
+
+    // Locked blueprint cannot be built before unlocking
+    expect(buildOnPlot(s, 'bed_center_2_3', 'sprinkler').ok).toBe(false);
+
+    // Unlock automation blueprints and place sprinkler + beehive + composter around bed_center_2_2
+    s.upgrades.blueprints.push('sprinkler', 'composter', 'beehive', 'trellis_arch', 'bed_stone');
+    for (const pid of ['bed_center_2_3', 'bed_center_3_2', 'bed_center_1_3', 'bed_center_2_4', 'bed_center_3_1']) {
+      s.plots[pid].speciesId = null;
+      s.plots[pid].plantStage = null;
+      s.plots[pid].built = null;
+    }
+    expect(buildOnPlot(s, 'bed_center_2_3', 'sprinkler').ok).toBe(true);
+    expect(buildOnPlot(s, 'bed_center_3_2', 'composter').ok).toBe(true);
+    expect(buildOnPlot(s, 'bed_center_1_3', 'beehive').ok).toBe(true);
+
+    // Place a dry, low-fertility rose next to sprinkler & composter
+    const target = s.plots['bed_center_2_2'];
+    target.moisture = 25;
+    target.fertility = 30;
+    target.plantStage = 'blooming';
+    target.prog = 1;
+
+    const coinsBefore = s.res.coins;
+    // Tick 65 seconds -> sprinkler waters 3x3, composter fertilizes 3x3, beehive auto-pollinates + honey coins
+    for (let i = 0; i < 65; i++) tickSimulation(s, 1.0);
+    expect(target.moisture).toBeGreaterThan(45);
+    expect(target.fertility).toBeGreaterThan(40);
+    expect(s.res.coins).toBeGreaterThan(coinsBefore);
+
+    // Differentiated beds: stone bed halves harvest fertility cost; trellis_arch doubles shrub yield
+    const stonePlotId = 'bed_center_2_4';
+    const trellisPlotId = 'bed_center_3_1';
+    expect(buildOnPlot(s, stonePlotId, 'bed_stone').ok).toBe(true);
+    expect(buildOnPlot(s, trellisPlotId, 'trellis_arch').ok).toBe(true);
+
+    const spPlot = s.plots[stonePlotId];
+    spPlot.speciesId = 'cosmos';
+    spPlot.plantStage = 'blooming';
+    spPlot.prog = 1;
+    spPlot.fertility = 80;
+    harvestPlot(s, stonePlotId);
+    // Standard cosmos costs 10 fertility; stone bed halves it to 5
+    expect(spPlot.fertility).toBeCloseTo(75, 0);
+
+    const trPlot = s.plots[trellisPlotId];
+    trPlot.speciesId = 'hydrangea'; // shrub
+    trPlot.plantStage = 'blooming';
+    trPlot.prog = 1;
+    trPlot.stars = 2;
+    const hydBefore = s.harvested.hydrangea || 0;
+    harvestPlot(s, trellisPlotId);
+    expect((s.harvested.hydrangea || 0) - hydBefore).toBeGreaterThanOrEqual(2);
+  });
+
+  it('P2: triggers field cross-breeding mutation into mutant seeds, sows mutant seeds, and awards first-discovery Petals', () => {
+    const s = createNewHomesteadState(1000);
+    s.res.catalyst = 3;
+    s.upgrades.blueprints.push('beehive', 'lantern');
+    s.res.coins = 1000;
+    s.res.wood = 20;
+    s.res.stone = 20;
+
+    // Place beehive & lantern adjacent to bed_center_2_1 (blooming cosmos) and put blooming lavender next to it
+    const hostId = 'bed_center_2_1';
+    const host = s.plots[hostId];
+    const partner = s.plots['bed_center_2_2'];
+    partner.speciesId = 'lavender';
+    partner.plantStage = 'blooming';
+    partner.prog = 1;
+    buildOnPlot(s, 'bed_center_2_3', 'beehive');
+    buildOnPlot(s, 'bed_center_3_1', 'lantern');
+
+    expect(applyCatalyst(s, hostId).ok).toBe(true);
+    // Applying catalyst to a blooming flower automatically pollinates it too!
+    expect(host.poll).toBe(true);
+
+    // Advance until host enters seeding (catalyst + partner + beehive + lantern hits 0.90 max mutation cap)
+    let mutated = false;
+    for (let attempt = 0; attempt < 10 && !mutated; attempt++) {
+      host.speciesId = 'cosmos';
+      host.plantStage = 'blooming';
+      host.prog = 1;
+      host.bloomElapsedSec = 149;
+      host.poll = true;
+      host.catalystApplied = true;
+      host.pendingMutation = null;
+      s.day += 1;
+      tickSimulation(s, 3);
+      if (host.plantStage === 'seeding' && host.pendingMutation) {
+        mutated = true;
+      }
+    }
+    expect(mutated).toBe(true);
+
+    // Harvest mutant seed pod -> records first discovery & awards +15 Petals + adds mutant seed to inventory
+    const petalsBefore = s.res.petals;
+    const harvestRes = harvestPlot(s, hostId);
+    expect(harvestRes.ok).toBe(true);
+    expect(s.res.petals).toBe(petalsBefore + 15);
+    expect(s.mutantSeeds.length).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(s.mutantJournal).length).toBeGreaterThanOrEqual(1);
+
+    // Sow the newly discovered mutant seed into an empty tilled bed and verify genetic inheritance!
+    const mKey = s.mutantSeeds[0].key;
+    const sowMut = sowMutantSeed(s, 'bed_center_2_4', mKey);
+    expect(sowMut.ok).toBe(true);
+    expect(s.plots['bed_center_2_4'].colorVariant).toBe(s.mutantSeeds[0].colorVariant);
+  });
+
+  it('P1: generates detailed OfflineReport and runs Flower Spirit offline gardener when unlocked', () => {
+    const s = createNewHomesteadState(1_000_000);
+    s.upgrades.gardenerUnlocked = true;
+    // Plant a perennial hydrangea in blooming stage so Flower Spirit auto-harvests it offline
+    const p = s.plots['bed_center_3_3'];
+    expect(p.speciesId).toBe('hydrangea');
+    expect(p.plantStage).toBe('blooming');
+
+    s.lastSavedAt = 1_000_000;
+    const res = applyOfflineProgress(s, 1_000_000 + 3600 * 1000);
+    expect(res.elapsedSec).toBe(3600);
+    expect(res.report.gardenerHarvestedCount).toBeGreaterThan(0);
+    expect(res.report.elapsedSec).toBe(3600);
+  });
 });
+

@@ -34,11 +34,89 @@ export type BuiltKind =
   | 'bed_wood'
   | 'bed_stone'
   | 'trellis_arch'
-  | 'lantern';
+  | 'lantern'
+  | 'composter'
+  | 'sprinkler'
+  | 'beehive';
 
 export type SpeciesCategory = 'annual' | 'perennial' | 'bulb' | 'shrub' | 'hybrid';
 
 export type HarvestMode = 'single' | 'perennial';
+
+export type FlowerPalette = 'warm' | 'cool' | 'pastel' | 'ivory';
+
+export type FlowerColorVariant =
+  | 'natural'
+  | 'frost_blue'
+  | 'sunset_gold'
+  | 'twilight_violet'
+  | 'blush_sakura'
+  | 'lunar_white';
+
+export type FlowerTrait =
+  | 'dew_shimmer'
+  | 'nocturnal_glow'
+  | 'twin_bloom'
+  | 'sweet_aroma';
+
+export interface PendingMutation {
+  speciesId: string;
+  colorVariant: FlowerColorVariant;
+  trait: FlowerTrait | null;
+}
+
+export interface MutantSeedEntry {
+  key: string;
+  speciesId: string;
+  colorVariant: FlowerColorVariant;
+  trait: FlowerTrait | null;
+  label: string;
+  count: number;
+}
+
+export interface MutantJournalEntry {
+  key: string;
+  speciesId: string;
+  colorVariant: FlowerColorVariant;
+  trait: FlowerTrait | null;
+  label: string;
+  disc: boolean;
+  day: number;
+  count: number;
+}
+
+export interface PlayerUpgrades {
+  /** Unlocked automation / special building blueprints */
+  blueprints: BuiltKind[];
+  /** 1 = 初心花匠, 2 = 铜质园艺套 (+care & +sell), 3 = 黄金花匠套 (3x3 splash watering + bonus) */
+  toolTier: 1 | 2 | 3;
+  /** Flower Spirit assistant: auto-hydrates & auto-harvests perennials offline */
+  gardenerUnlocked: boolean;
+}
+
+export type ShowMedal = 'bronze' | 'silver' | 'gold' | 'royal';
+
+export interface SeasonShowRecord {
+  seasonIndex: number;
+  season: Season;
+  day: number;
+  bouquetName: string;
+  totalScore: number;
+  medal: ShowMedal;
+  coinsAwarded: number;
+  petalsAwarded: number;
+}
+
+export interface OfflineReport {
+  elapsedSec: number;
+  bloomedCount: number;
+  seedingCount: number;
+  mutatedCount: number;
+  beePollinatedCount: number;
+  honeyCoins: number;
+  gardenerHarvestedCount: number;
+  sprinklerWateredCount: number;
+}
 
 export type ActiveTool =
   | null
@@ -70,6 +148,9 @@ export interface SpeciesDef {
   preferredSun: SunlightBand;
   preferredMoisture: [number, number];
   preferredPh: [number, number];
+  preferredSeasons?: Season[];
+  palette?: FlowerPalette;
+  aromatic?: boolean;
   seasonTxt: string;
   /** Seconds to grow from seed (0.0) to full bloom (1.0) at 1.0x ecological rate */
   dur: number;
@@ -93,10 +174,13 @@ export interface BuildCatalogDef {
   id: BuiltKind;
   name: string;
   imgKey: string;
-  cat: 'farm' | 'decor';
+  cat: 'farm' | 'decor' | 'auto';
   coins: number;
   wood: number;
   stone: number;
+  requiresBlueprint?: boolean;
+  blueprintPetals?: number;
+  radius?: number;
   desc: string;
 }
 
@@ -143,6 +227,12 @@ export interface PlotCell {
   built: BuiltKind | null;
   builtRot: number;
   logs: PlotLogEntry[];
+
+  /** P2 Genetic variation & mutation fields */
+  colorVariant?: FlowerColorVariant;
+  trait?: FlowerTrait | null;
+  catalystApplied?: boolean;
+  pendingMutation?: PendingMutation | null;
 }
 
 export interface ZoneQuadDef {
@@ -181,6 +271,7 @@ export interface PlayerResources {
   fert: number;
   acid: number;
   alk: number;
+  catalyst?: number;
   level: number;
   exp: number;
 }
@@ -191,6 +282,8 @@ export interface BouquetItem {
   ids: string[];
   score: number;
   val: number;
+  avgStars?: number;
+  themeLabel?: string;
 }
 
 export interface FloristOrder {
@@ -202,6 +295,24 @@ export interface FloristOrder {
   coins: number;
   petals: number;
   exp: number;
+  special?: boolean;
+}
+
+export interface WeatherForecastItem {
+  day: number;
+  weather: Weather;
+  label: string;
+  hint: string;
+  isButterflyDay: boolean;
+}
+
+export interface SeasonShowInfo {
+  season: Season;
+  seasonIndex: number;
+  dayInSeason: number;
+  daysRemaining: number;
+  isShowWindow: boolean;
+  alreadySubmitted: boolean;
 }
 
 export interface QuestItem {
@@ -246,6 +357,13 @@ export interface GameStateV5 {
   hybrids: SpeciesDef[];
   journal: Record<string, JournalEntry>;
   stats: Record<string, number>;
+
+  /** P1 & P2 persistent progression fields */
+  upgrades: PlayerUpgrades;
+  mutantSeeds: MutantSeedEntry[];
+  mutantJournal: Record<string, MutantJournalEntry>;
+  seasonShows: SeasonShowRecord[];
+  autoAccSec: number;
 }
 
 export type ReclaimSubMode = 'reclaim' | 'clear_only' | 'restore_grass';
@@ -259,15 +377,17 @@ export type FxEvent =
   | { kind: 'water'; plotId: string; u: number; v: number }
   | { kind: 'fertilize'; plotId: string; u: number; v: number }
   | { kind: 'ph'; plotId: string; u: number; v: number; dir: 'acid' | 'alk' }
+  | { kind: 'catalyst'; plotId: string; u: number; v: number }
   | { kind: 'prune'; plotId: string; u: number; v: number }
   | { kind: 'pollinate'; plotId: string; u: number; v: number }
   | { kind: 'bloom'; plotId: string; u: number; v: number; speciesId: string }
-  | { kind: 'seeding'; plotId: string; u: number; v: number; speciesId: string }
-  | { kind: 'harvest_flower'; plotId: string; u: number; v: number; speciesId: string; qty: number; stars: 1 | 2 | 3; ph: number }
-  | { kind: 'harvest_seed'; plotId: string; u: number; v: number; speciesId: string; qty: number }
+  | { kind: 'seeding'; plotId: string; u: number; v: number; speciesId: string; mutated?: boolean }
+  | { kind: 'harvest_flower'; plotId: string; u: number; v: number; speciesId: string; qty: number; stars: 1 | 2 | 3; ph: number; bonusCoins?: number; traitLabel?: string }
+  | { kind: 'harvest_seed'; plotId: string; u: number; v: number; speciesId: string; qty: number; mutantLabel?: string; firstDiscovery?: boolean }
   | { kind: 'transplant'; fromPlotId: string; toPlotId: string; u: number; v: number; speciesId: string }
   | { kind: 'build'; plotId: string; u: number; v: number; built: BuiltKind }
   | { kind: 'demolish'; plotId: string; u: number; v: number }
+  | { kind: 'honey'; plotId: string; u: number; v: number; coins: number }
   | { kind: 'sell'; coins: number }
   | { kind: 'unlock'; zoneId: string }
   | { kind: 'level_up'; level: number };

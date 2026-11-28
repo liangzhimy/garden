@@ -1,11 +1,15 @@
-import { BASE_SPECIES, bilerp, getZoneDef, ZONES } from './catalog';
+import { BASE_SPECIES, bilerp, DEFAULT_BLUEPRINTS, getZoneDef, ZONES } from './catalog';
 import { DAY_DURATION_SEC, progressToPlantStage } from './simulation';
 import type {
+  BuiltKind,
   GameStateV5,
   JournalEntry,
+  MutantJournalEntry,
+  MutantSeedEntry,
   PlantStage,
   PlotCell,
   Season,
+  SeasonShowRecord,
   SoilState,
   SpeciesDef,
   TimeOfDay,
@@ -97,44 +101,58 @@ function buildAllBasePlots(preTillMainCenter: boolean): Record<string, PlotCell>
 export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
   const plots = buildAllBasePlots(true);
 
-  // Place 2 welcoming starter flowers (1 blooming cosmos, 1 budding lavender) so the manor feels alive while leaving 70+ plots to reclaim
-  const p1 = plots['bed_center_2_1'];
-  if (p1) {
-    Object.assign(p1, {
+  // Sakurai #233 First-3-Minutes Opening Climax:
+  // A welcoming swipeable patch of 6 blooming cosmos (including a sparkling 3★),
+  // 2 budding lavenders, and 1 pink hydrangea ready for an instant acid pH blue-shift demo!
+  // Keeps bed_center_2_1 (2★ cosmos), bed_center_2_2 (budding lavender), and bed_center_2_3/2_4 (empty tilled) exact.
+  const starterBlooms: Array<{
+    id: string;
+    speciesId: string;
+    stage: PlantStage;
+    prog: number;
+    stars: 1 | 2 | 3;
+    careScore: number;
+    ph?: number;
+    fert?: boolean;
+    pruned?: boolean;
+    log: string;
+  }> = [
+    { id: 'bed_center_2_1', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '庄园初启，一株波斯菊正在暖阳中绽放。' },
+    { id: 'bed_center_1_1', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 3, careScore: 98, fert: true, pruned: true, log: '精育盛放的 3★ 极品波斯菊，花瓣带着金色晨露。' },
+    { id: 'bed_center_1_2', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '成片盛放的波斯菊随微风轻摇，正待采收。' },
+    { id: 'bed_center_1_3', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '暖阳下花影摇曳，可一指连滑采收。' },
+    { id: 'bed_center_2_0', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '木框花床边缘盛开的波斯菊。' },
+    { id: 'bed_center_3_1', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '第一批初春花海已到最佳赏味期。' },
+    { id: 'bed_center_2_2', speciesId: 'lavender', stage: 'budding', prog: 0.78, stars: 1, careScore: 66, log: '初春栽下的薰衣草已含苞待放。' },
+    { id: 'bed_center_3_2', speciesId: 'lavender', stage: 'budding', prog: 0.84, stars: 2, careScore: 72, log: '微风拂过薰衣草花穗，即将绽放。' },
+    { id: 'bed_center_3_3', speciesId: 'hydrangea', stage: 'blooming', prog: 1.0, stars: 2, careScore: 78, ph: 7.2, log: '微碱土中的暮粉绣球；长按施用「调酸剂」可变雾蓝！' },
+  ];
+
+  for (const item of starterBlooms) {
+    const cell = plots[item.id];
+    if (!cell) continue;
+    Object.assign(cell, {
       soilState: 'tilled' as SoilState,
-      speciesId: 'cosmos',
-      plantStage: 'blooming' as PlantStage,
-      prog: 1.0,
+      speciesId: item.speciesId,
+      plantStage: item.stage,
+      prog: item.prog,
       bloomElapsedSec: 0,
       dayPlanted: 1,
       moisture: 76,
       fertility: 84,
-      careScore: 76,
-      stars: 2 as const,
-      logs: [{ day: 1, text: '庄园初启，一株波斯菊正在暖阳中绽放。' }],
-    });
-  }
-  const p2 = plots['bed_center_2_2'];
-  if (p2) {
-    Object.assign(p2, {
-      soilState: 'tilled' as SoilState,
-      speciesId: 'lavender',
-      plantStage: 'budding' as PlantStage,
-      prog: 0.78,
-      bloomElapsedSec: 0,
-      dayPlanted: 1,
-      moisture: 72,
-      fertility: 82,
-      careScore: 66,
-      stars: 1 as const,
-      logs: [{ day: 1, text: '初春栽下的薰衣草已含苞待放。' }],
+      ph: item.ph ?? cell.ph,
+      careScore: item.careScore,
+      fert: Boolean(item.fert),
+      pruned: Boolean(item.pruned),
+      stars: item.stars,
+      logs: [{ day: 1, text: item.log }],
     });
   }
 
   const journal: Record<string, JournalEntry> = {};
   for (const s of BASE_SPECIES) {
-    const disc = s.id === 'cosmos' || s.id === 'lavender';
-    journal[s.id] = { disc, day: disc ? 1 : 0, count: 0, best: disc ? 2 : 1 };
+    const disc = s.id === 'cosmos' || s.id === 'lavender' || s.id === 'hydrangea';
+    journal[s.id] = { disc, day: disc ? 1 : 0, count: 0, best: s.id === 'cosmos' ? 3 : disc ? 2 : 1 };
   }
 
   return {
@@ -155,6 +173,7 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
       fert: 4,
       acid: 2,
       alk: 2,
+      catalyst: 1,
       level: 1,
       exp: 0,
     },
@@ -179,11 +198,14 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
       { id: 'o3', client: '安娜夫人 · 庄园茶会', title: '盛夏向阳礼束', req: ['sunflower', 'tulip'], minH: 72, coins: 360, petals: 22, exp: 90 },
     ],
     quests: [
-      { id: 'q1', title: '开垦 4 块可种植土地', m: 'till', t: 4, coins: 120, petals: 10, exp: 55, done: false },
+      { id: 'q0', title: '一划采收 3 枝盛开鲜花', m: 'harvest', t: 3, coins: 90, petals: 8, exp: 45, done: false },
+      { id: 'q1', title: '在花篮售出 3 枝鲜花', m: 'sell', t: 3, coins: 140, petals: 12, exp: 65, done: false },
       { id: 'q2', title: '亲手播下 4 株花卉', m: 'sow', t: 4, coins: 150, petals: 12, exp: 65, done: false },
-      { id: 'q3', title: '采收并售出 3 枝鲜花', m: 'sell', t: 3, coins: 200, petals: 16, exp: 80, done: false },
-      { id: 'q4', title: '移栽 1 株花卉调整花境', m: 'transplant', t: 1, coins: 160, petals: 12, exp: 60, done: false },
-      { id: 'q5', title: '扩建 1 片新庄园区域', m: 'unlock', t: 1, coins: 320, petals: 25, exp: 120, done: false },
+      { id: 'q3', title: '开垦 4 块向阳草坪', m: 'till', t: 4, coins: 140, petals: 12, exp: 60, done: false },
+      { id: 'q4', title: '完成 1 笔花艺工坊委托', m: 'order', t: 1, coins: 220, petals: 18, exp: 85, done: false },
+      { id: 'q5', title: '移栽 1 株花卉调整花境', m: 'transplant', t: 1, coins: 160, petals: 12, exp: 60, done: false },
+      { id: 'q6', title: '扩建 1 片新庄园区域', m: 'unlock', t: 1, coins: 320, petals: 25, exp: 120, done: false },
+      { id: 'q7', title: '培育或田间收获 1 种新品/变异花', m: 'breed', t: 1, coins: 360, petals: 30, exp: 130, done: false },
     ],
     hybrids: [],
     journal,
@@ -201,7 +223,19 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
       order: 0,
       build: 0,
       unlock: 0,
+      mutate: 0,
+      honey: 0,
+      show: 0,
     },
+    upgrades: {
+      blueprints: [...DEFAULT_BLUEPRINTS],
+      toolTier: 1,
+      gardenerUnlocked: false,
+    },
+    mutantSeeds: [],
+    mutantJournal: {},
+    seasonShows: [],
+    autoAccSec: 0,
   };
 }
 
@@ -345,6 +379,10 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
             text: String(l?.text ?? ''),
           }))
         : [],
+      ...(old.colorVariant && old.colorVariant !== 'natural' ? { colorVariant: old.colorVariant } : {}),
+      ...(old.trait ? { trait: old.trait } : {}),
+      ...(old.catalystApplied ? { catalystApplied: true } : {}),
+      ...(old.pendingMutation ? { pendingMutation: old.pendingMutation } : {}),
     };
   }
 
@@ -407,6 +445,19 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
     evening: DAY_DURATION_SEC * 0.88,
   };
 
+  const rawUpgrades = p.upgrades && typeof p.upgrades === 'object' ? p.upgrades : {};
+  const rawBlueprints: BuiltKind[] = Array.isArray(rawUpgrades.blueprints)
+    ? Array.from(new Set([...DEFAULT_BLUEPRINTS, ...rawUpgrades.blueprints.filter((b: any) => typeof b === 'string')])) as BuiltKind[]
+    : [...DEFAULT_BLUEPRINTS];
+  const toolTier: 1 | 2 | 3 = rawUpgrades.toolTier === 3 ? 3 : rawUpgrades.toolTier === 2 ? 2 : 1;
+
+  const mutantSeeds: MutantSeedEntry[] = Array.isArray(p.mutantSeeds)
+    ? p.mutantSeeds.filter((m: any) => m && typeof m.key === 'string' && Number(m.count) > 0)
+    : [];
+  const mutantJournal: Record<string, MutantJournalEntry> =
+    p.mutantJournal && typeof p.mutantJournal === 'object' ? { ...p.mutantJournal } : {};
+  const seasonShows: SeasonShowRecord[] = Array.isArray(p.seasonShows) ? [...p.seasonShows] : [];
+
   return {
     schemaVersion: SCHEMA_VERSION,
     layoutVer: 4,
@@ -428,6 +479,7 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
       fert: Math.max(0, Math.floor(Number(p.res.fert ?? 0))),
       acid: Math.max(0, Math.floor(Number(p.res.acid ?? 0))),
       alk: Math.max(0, Math.floor(Number(p.res.alk ?? 0))),
+      catalyst: Math.max(0, Math.floor(Number(p.res.catalyst ?? 1))),
       level: Math.max(1, Math.floor(Number(p.res.level ?? 1))),
       exp: Math.max(0, Math.floor(Number(p.res.exp ?? 0))),
     },
@@ -442,6 +494,15 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
     hybrids,
     journal: { ...freshTemplate.journal, ...(p.journal && typeof p.journal === 'object' ? p.journal : {}) },
     stats: { ...freshTemplate.stats, ...(p.stats && typeof p.stats === 'object' ? p.stats : {}) },
+    upgrades: {
+      blueprints: rawBlueprints,
+      toolTier,
+      gardenerUnlocked: Boolean(rawUpgrades.gardenerUnlocked),
+    },
+    mutantSeeds,
+    mutantJournal,
+    seasonShows,
+    autoAccSec: clamp(Number(p.autoAccSec ?? 0), 0, 120),
   };
 }
 

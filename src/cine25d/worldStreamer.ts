@@ -54,17 +54,18 @@ export class WorldChunkStreamer {
 
     for (let r = 0; r < TILE_ROWS; r++) {
       for (let c = 0; c < TILE_COLS; c++) {
-        const inlineKey = `tile_${r}_${c}`;
+        const inlineTile = inlineAssets?.[`tile_${r}_${c}`] || inlineAssets?.[`world_tile_${r}_${c}`];
+        const url = inlineTile || (inlineAssets ? '' : `${basePath}/tile_${r}_${c}.webp`);
         this.tiles.push({
           r,
           c,
           key: `${r}_${c}`,
-          url: inlineAssets?.[inlineKey] || `${basePath}/tile_${r}_${c}.webp`,
+          url,
           u0: c / TILE_COLS,
           v0: r / TILE_ROWS,
           u1: (c + 1) / TILE_COLS,
           v1: (r + 1) / TILE_ROWS,
-          status: 'idle',
+          status: url ? 'idle' : 'error',
           source: null,
           priority: 0,
         });
