@@ -1,11 +1,27 @@
-import { BASE_SPECIES, bilerp, DEFAULT_BLUEPRINTS, getZoneDef, ZONES } from './catalog';
+import {
+  ALL_TRAITS,
+  BASE_SPECIES,
+  bilerp,
+  COLOR_VARIANT_DEFS,
+  DEFAULT_BLUEPRINTS,
+  getZoneDef,
+  makeFlowerLotKey,
+  ZONES,
+} from './catalog';
 import { DAY_DURATION_SEC, progressToPlantStage } from './simulation';
 import type {
   BuiltKind,
-  GameStateV5,
+  FlowerColorVariant,
+  FlowerLotEntry,
+  FlowerTrait,
+  GameStateV6,
   JournalEntry,
+  ManorMicroEvent,
   MutantJournalEntry,
   MutantSeedEntry,
+  OnboardingStage,
+  OnboardingState,
+  PedigreeRecord,
   PlantStage,
   PlotCell,
   Season,
@@ -18,7 +34,7 @@ import type {
 
 export const SAVE_KEY = 'flora_atelier_cine25d_v1';
 export const BACKUP_KEY = 'flora_atelier_cine25d_backup';
-export const SCHEMA_VERSION = 5 as const;
+export const SCHEMA_VERSION = 6 as const;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -43,11 +59,9 @@ function buildAllBasePlots(preTillMainCenter: boolean): Record<string, PlotCell>
             bilerp(q.quad, c / q.cols, (r + 1) / q.rows),
           ];
 
-          // Native CG wooden flowerbeds (preTilled) are clean plowed loam; surrounding grass meadows start as wilderness to reclaim!
           void preTillMainCenter;
           const defaultSoil: SoilState = q.preTilled ? 'tilled' : 'wilderness';
 
-          // Subtle natural soil diversity across zones (e.g. cherry shade slightly acidic, main beds neutral)
           const basePh =
             z.id === 'zone_meadow_west'
               ? 6.1
@@ -93,18 +107,14 @@ function buildAllBasePlots(preTillMainCenter: boolean): Record<string, PlotCell>
 }
 
 /**
- * Genuine "Start from Wilderness" homestead state for brand-new players (or explicit new-game reset).
- * - Starts at Lv.1, Day 1, 180 coins, modest starter seeds & fertilizer
- * - Only Central Main Bed & South Meadow unlocked initially; most plots await player clearing & tilling!
- * - 2 starter blooms + 2 open tilled plots provide immediate visual warmth without ruining progression.
+ * Genuine "Start from Wilderness + Playable Cold Open" homestead state for brand-new players.
+ * - Starts at Lv.1, Day 1, 180 coins, starter seeds & reagents
+ * - Includes 1 thirsty ready-to-bloom bud (`bed_center_3_2`) for the zero-lecture Playable Cold Open (#171),
+ *   6 swipeable blooming cosmos (with 1 sparkling 3★), 1 budding lavender, and 1 pH-reactive pink hydrangea.
  */
-export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
+export function createNewHomesteadState(nowMs = Date.now()): GameStateV6 {
   const plots = buildAllBasePlots(true);
 
-  // Sakurai #233 First-3-Minutes Opening Climax:
-  // A welcoming swipeable patch of 6 blooming cosmos (including a sparkling 3★),
-  // 2 budding lavenders, and 1 pink hydrangea ready for an instant acid pH blue-shift demo!
-  // Keeps bed_center_2_1 (2★ cosmos), bed_center_2_2 (budding lavender), and bed_center_2_3/2_4 (empty tilled) exact.
   const starterBlooms: Array<{
     id: string;
     speciesId: string;
@@ -112,6 +122,7 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
     prog: number;
     stars: 1 | 2 | 3;
     careScore: number;
+    moisture?: number;
     ph?: number;
     fert?: boolean;
     pruned?: boolean;
@@ -124,7 +135,7 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
     { id: 'bed_center_2_0', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '木框花床边缘盛开的波斯菊。' },
     { id: 'bed_center_3_1', speciesId: 'cosmos', stage: 'blooming', prog: 1.0, stars: 2, careScore: 76, log: '第一批初春花海已到最佳赏味期。' },
     { id: 'bed_center_2_2', speciesId: 'lavender', stage: 'budding', prog: 0.78, stars: 1, careScore: 66, log: '初春栽下的薰衣草已含苞待放。' },
-    { id: 'bed_center_3_2', speciesId: 'lavender', stage: 'budding', prog: 0.84, stars: 2, careScore: 72, log: '微风拂过薰衣草花穗，即将绽放。' },
+    { id: 'bed_center_3_2', speciesId: 'lavender', stage: 'budding', prog: 0.94, stars: 2, careScore: 76, moisture: 26, log: '渴望清泉润泽的初春花苞，浇水即可绽放！' },
     { id: 'bed_center_3_3', speciesId: 'hydrangea', stage: 'blooming', prog: 1.0, stars: 2, careScore: 78, ph: 7.2, log: '微碱土中的暮粉绣球；长按施用「调酸剂」可变雾蓝！' },
   ];
 
@@ -138,7 +149,7 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
       prog: item.prog,
       bloomElapsedSec: 0,
       dayPlanted: 1,
-      moisture: 76,
+      moisture: item.moisture ?? 76,
       fertility: 84,
       ph: item.ph ?? cell.ph,
       careScore: item.careScore,
@@ -159,7 +170,7 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
     schemaVersion: SCHEMA_VERSION,
     layoutVer: 4,
     lastSavedAt: nowMs,
-    dayClockSec: DAY_DURATION_SEC * 0.58, // golden afternoon start
+    dayClockSec: DAY_DURATION_SEC * 0.58,
     day: 1,
     season: 'spring',
     weather: 'sunny',
@@ -191,6 +202,7 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
     },
     harvested: {},
     harvestedStars: {},
+    harvestedLots: [],
     bouquets: [],
     orders: [
       { id: 'o1', client: '林晚 · 咖啡馆主理人', title: '窗边晴日花束', req: ['cosmos', 'lavender'], minH: 70, coins: 220, petals: 14, exp: 65 },
@@ -226,6 +238,8 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
       mutate: 0,
       honey: 0,
       show: 0,
+      bouquet: 0,
+      event: 0,
     },
     upgrades: {
       blueprints: [...DEFAULT_BLUEPRINTS],
@@ -234,8 +248,15 @@ export function createNewHomesteadState(nowMs = Date.now()): GameStateV5 {
     },
     mutantSeeds: [],
     mutantJournal: {},
+    pedigreeJournal: {},
     seasonShows: [],
     autoAccSec: 0,
+    onboarding: {
+      stage: 'water_bud',
+      completed: false,
+    },
+    activeEvent: null,
+    eventCooldownSec: 75,
   };
 }
 
@@ -244,10 +265,24 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+function normalizeColorVariant(raw: unknown): FlowerColorVariant {
+  if (typeof raw === 'string' && raw in COLOR_VARIANT_DEFS) {
+    return raw as FlowerColorVariant;
+  }
+  return 'natural';
+}
+
+function normalizeTrait(raw: unknown): FlowerTrait | null {
+  if (typeof raw === 'string' && (ALL_TRAITS as readonly string[]).includes(raw)) {
+    return raw as FlowerTrait;
+  }
+  return null;
+}
+
 function normalizeHybrid(raw: any): SpeciesDef | null {
   if (!raw || typeof raw.id !== 'string' || typeof raw.name !== 'string') return null;
   const sellPrice = clamp(Number(raw.sellPrice ?? 120), 20, 999);
-  return {
+  const out: SpeciesDef = {
     id: raw.id,
     name: raw.name,
     latin: String(raw.latin || 'Flora × hybrida'),
@@ -259,21 +294,33 @@ function normalizeHybrid(raw: any): SpeciesDef | null {
         : raw.preferredSun === 'partial' || raw.sun === '半日照'
           ? 'partial'
           : 'full',
-    preferredMoisture: Array.isArray(raw.preferredMoisture) ? [raw.preferredMoisture[0], raw.preferredMoisture[1]] : [50, 86],
-    preferredPh: Array.isArray(raw.preferredPh) ? [raw.preferredPh[0], raw.preferredPh[1]] : [6.0, 7.2],
+    preferredMoisture: Array.isArray(raw.preferredMoisture)
+      ? [raw.preferredMoisture[0], raw.preferredMoisture[1]]
+      : [50, 86],
+    preferredPh: Array.isArray(raw.preferredPh)
+      ? [raw.preferredPh[0], raw.preferredPh[1]]
+      : [6.0, 7.2],
     seasonTxt: String(raw.seasonTxt || '多季常开'),
-    dur: clamp(Number(raw.dur ?? 28), 10, 120),
-    bloomToSeedSec: clamp(Number(raw.bloomToSeedSec ?? 34), 10, 120),
-    fertilityCost: clamp(Number(raw.fertilityCost ?? 15), 5, 30),
+    dur: clamp(Number(raw.dur ?? 220), 10, 800),
+    bloomToSeedSec: clamp(Number(raw.bloomToSeedSec ?? 200), 10, 800),
+    fertilityCost: clamp(Number(raw.fertilityCost ?? 20), 5, 45),
     harvestMode: raw.harvestMode === 'single' ? 'single' : 'perennial',
     baseFlowerYield: clamp(Number(raw.baseFlowerYield ?? 1), 1, 4),
-    seedHarvestYield: Array.isArray(raw.seedHarvestYield) ? [raw.seedHarvestYield[0], raw.seedHarvestYield[1]] : [2, 3],
-    seedPrice: clamp(Number(raw.seedPrice ?? Math.round(sellPrice * 0.45)), 10, 500),
+    seedHarvestYield: Array.isArray(raw.seedHarvestYield)
+      ? [raw.seedHarvestYield[0], raw.seedHarvestYield[1]]
+      : [2, 3],
+    seedPrice: clamp(Number(raw.seedPrice ?? Math.round(sellPrice * 0.5)), 10, 600),
     sellPrice,
     rarity: clamp(Number(raw.rarity ?? 3), 1, 4),
     desc: String(raw.desc || '庄园杂交培育新品。'),
     isHybrid: true,
   };
+  if (Array.isArray(raw.preferredSeasons)) out.preferredSeasons = raw.preferredSeasons;
+  if (raw.palette) out.palette = raw.palette;
+  if (raw.floralRole) out.floralRole = raw.floralRole;
+  if (typeof raw.ittenHue === 'number') out.ittenHue = raw.ittenHue;
+  if (typeof raw.aromatic === 'boolean') out.aromatic = raw.aromatic;
+  return out;
 }
 
 function inferStageFromLegacy(oldPlot: any): { soilState: SoilState; plantStage: PlantStage | null } {
@@ -287,7 +334,7 @@ function inferStageFromLegacy(oldPlot: any): { soilState: SoilState; plantStage:
     'seeding',
   ];
 
-  // Already v5 shape
+  // Already v5/v6 shape
   if (typeof oldPlot.soilState === 'string') {
     const soilState: SoilState =
       oldPlot.soilState === 'wilderness' || oldPlot.soilState === 'cleared'
@@ -312,9 +359,15 @@ function inferStageFromLegacy(oldPlot: any): { soilState: SoilState; plantStage:
     }
     if (st === 'seedling') {
       const pr = clamp(Number(oldPlot.prog ?? 0.25), 0, 0.39);
-      return { soilState: 'tilled', plantStage: pr < 0.10 ? 'seed' : pr < 0.22 ? 'sprouting' : 'seedling' };
+      return {
+        soilState: 'tilled',
+        plantStage: pr < 0.10 ? 'seed' : pr < 0.22 ? 'sprouting' : 'seedling',
+      };
     }
-    return { soilState: 'tilled', plantStage: progressToPlantStage(clamp(Number(oldPlot.prog ?? 0.2), 0, 1)) };
+    return {
+      soilState: 'tilled',
+      plantStage: progressToPlantStage(clamp(Number(oldPlot.prog ?? 0.2), 0, 1)),
+    };
   }
 
   if (st === 'wilderness') return { soilState: 'wilderness', plantStage: null };
@@ -323,10 +376,10 @@ function inferStageFromLegacy(oldPlot: any): { soilState: SoilState; plantStage:
 }
 
 /**
- * Lossless, idempotent save migration from v1/v2/v4 (or v5) -> validated GameStateV5.
- * Returns null if input is structurally corrupt.
+ * Lossless, idempotent save migration from GameStateV1..V5 (or V6) -> validated GameStateV6.
+ * Preserves 100% of resources, plots, hybrids, bouquets, mutant seeds, and flower lot genetics.
  */
-export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV5 | null {
+export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV6 | null {
   if (!parsed || typeof parsed !== 'object') return null;
   const p = parsed as Record<string, any>;
   if (!p.res || typeof p.res !== 'object' || !p.plots || typeof p.plots !== 'object') {
@@ -349,7 +402,7 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
     const zone = getZoneDef(template.zoneId);
     const hasPlant = Boolean(old.speciesId);
 
-    migratedPlots[id] = {
+    const cell: PlotCell = {
       ...template,
       soilState,
       plantStage: hasPlant ? plantStage : null,
@@ -366,7 +419,11 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
       ph: clamp(Number(old.ph ?? template.ph), 5.0, 8.0),
       sunlight: clamp(Number(old.sunlight ?? zone?.sunlight ?? template.sunlight), 0, 100),
       health: clamp(Number(old.health ?? 100), 0, 100),
-      careScore: clamp(Number(old.careScore ?? (old.stars === 3 ? 96 : old.stars === 2 ? 72 : 54)), 0, 100),
+      careScore: clamp(
+        Number(old.careScore ?? (old.stars === 3 ? 96 : old.stars === 2 ? 72 : 54)),
+        0,
+        100,
+      ),
       fert: Boolean(old.fert),
       pruned: Boolean(old.pruned),
       poll: Boolean(old.poll),
@@ -379,11 +436,36 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
             text: String(l?.text ?? ''),
           }))
         : [],
-      ...(old.colorVariant && old.colorVariant !== 'natural' ? { colorVariant: old.colorVariant } : {}),
-      ...(old.trait ? { trait: old.trait } : {}),
-      ...(old.catalystApplied ? { catalystApplied: true } : {}),
-      ...(old.pendingMutation ? { pendingMutation: old.pendingMutation } : {}),
     };
+    if (old.colorVariant && old.colorVariant !== 'natural') {
+      cell.colorVariant = normalizeColorVariant(old.colorVariant);
+    }
+    const normTrait = normalizeTrait(old.trait);
+    if (normTrait) cell.trait = normTrait;
+    if (old.catalystApplied) cell.catalystApplied = true;
+    if (old.pendingMutation && typeof old.pendingMutation === 'object') {
+      cell.pendingMutation = {
+        speciesId: String(old.pendingMutation.speciesId ?? old.speciesId ?? 'cosmos'),
+        colorVariant: normalizeColorVariant(old.pendingMutation.colorVariant),
+        trait: normalizeTrait(old.pendingMutation.trait),
+        ...(old.pendingMutation.partnerSpeciesId !== undefined
+          ? { partnerSpeciesId: old.pendingMutation.partnerSpeciesId }
+          : {}),
+        ...(typeof old.pendingMutation.soilPh === 'number'
+          ? { soilPh: old.pendingMutation.soilPh }
+          : {}),
+        ...(Array.isArray(old.pendingMutation.microclimate)
+          ? { microclimate: old.pendingMutation.microclimate.map(String) }
+          : {}),
+      };
+    }
+    if (typeof old.lastHarvestedSpeciesId === 'string') {
+      cell.lastHarvestedSpeciesId = old.lastHarvestedSpeciesId;
+    }
+    if (typeof old.monocultureStreak === 'number' && old.monocultureStreak > 0) {
+      cell.monocultureStreak = Math.floor(old.monocultureStreak);
+    }
+    migratedPlots[id] = cell;
   }
 
   const harvested: Record<string, number> = {};
@@ -405,10 +487,81 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
             Math.max(0, Math.floor(Number(oldBucket[2]) || 0)),
           ];
         } else {
-          // Legacy v4 saves had no per-star warehouse split; preserve faithfully as 2-star blooms
+          // Legacy v1-v4 saves had no per-star warehouse split; preserve faithfully as 2-star blooms
           harvestedStars[sid] = [0, n, 0];
         }
       }
+    }
+  }
+
+  // Lossless V6 FlowerLotEntry migration & reconciliation
+  const lotMap = new Map<string, FlowerLotEntry>();
+  if (Array.isArray(p.harvestedLots)) {
+    for (const rawLot of p.harvestedLots) {
+      if (!rawLot || typeof rawLot.speciesId !== 'string') continue;
+      const cnt = Math.max(0, Math.floor(Number(rawLot.count) || 0));
+      if (cnt <= 0) continue;
+      const stars: 1 | 2 | 3 = rawLot.stars === 3 ? 3 : rawLot.stars === 2 ? 2 : 1;
+      const cv = normalizeColorVariant(rawLot.colorVariant);
+      const tr = normalizeTrait(rawLot.trait);
+      const key = makeFlowerLotKey(rawLot.speciesId, cv, tr, stars);
+      const prev = lotMap.get(key);
+      if (prev) prev.count += cnt;
+      else {
+        lotMap.set(key, {
+          key,
+          speciesId: rawLot.speciesId,
+          colorVariant: cv,
+          trait: tr,
+          stars,
+          count: cnt,
+        });
+      }
+    }
+  }
+
+  // Ensure every star bucket in `harvestedStars` (e.g. from V1-V5 saves) has matching lots!
+  for (const [sid, bucket] of Object.entries(harvestedStars)) {
+    const existingByStar: [number, number, number] = [0, 0, 0];
+    for (const l of lotMap.values()) {
+      if (l.speciesId === sid) existingByStar[l.stars - 1] += l.count;
+    }
+    for (let idx = 0; idx < 3; idx++) {
+      const st = (idx + 1) as 1 | 2 | 3;
+      const diff = bucket[idx] - existingByStar[idx];
+      if (diff > 0) {
+        const plainKey = makeFlowerLotKey(sid, 'natural', null, st);
+        const ex = lotMap.get(plainKey);
+        if (ex) ex.count += diff;
+        else {
+          lotMap.set(plainKey, {
+            key: plainKey,
+            speciesId: sid,
+            colorVariant: 'natural',
+            trait: null,
+            stars: st,
+            count: diff,
+          });
+        }
+      }
+    }
+  }
+
+  // Also ensure `harvested` & `harvestedStars` include any V6 `harvestedLots` totals
+  const harvestedLots = Array.from(lotMap.values()).filter((l) => l.count > 0);
+  const allLotSpecies = new Set([
+    ...Object.keys(harvested),
+    ...harvestedLots.map((l) => l.speciesId),
+  ]);
+  for (const sid of allLotSpecies) {
+    const b: [number, number, number] = [0, 0, 0];
+    for (const l of harvestedLots) {
+      if (l.speciesId === sid) b[l.stars - 1] += l.count;
+    }
+    const sum = b[0] + b[1] + b[2];
+    if (sum > 0) {
+      harvested[sid] = sum;
+      harvestedStars[sid] = b;
     }
   }
 
@@ -447,26 +600,169 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
 
   const rawUpgrades = p.upgrades && typeof p.upgrades === 'object' ? p.upgrades : {};
   const rawBlueprints: BuiltKind[] = Array.isArray(rawUpgrades.blueprints)
-    ? Array.from(new Set([...DEFAULT_BLUEPRINTS, ...rawUpgrades.blueprints.filter((b: any) => typeof b === 'string')])) as BuiltKind[]
+    ? (Array.from(
+        new Set([
+          ...DEFAULT_BLUEPRINTS,
+          ...rawUpgrades.blueprints.filter((b: any) => typeof b === 'string'),
+        ]),
+      ) as BuiltKind[])
     : [...DEFAULT_BLUEPRINTS];
-  const toolTier: 1 | 2 | 3 = rawUpgrades.toolTier === 3 ? 3 : rawUpgrades.toolTier === 2 ? 2 : 1;
+  const toolTier: 1 | 2 | 3 =
+    rawUpgrades.toolTier === 3 ? 3 : rawUpgrades.toolTier === 2 ? 2 : 1;
 
   const mutantSeeds: MutantSeedEntry[] = Array.isArray(p.mutantSeeds)
-    ? p.mutantSeeds.filter((m: any) => m && typeof m.key === 'string' && Number(m.count) > 0)
+    ? p.mutantSeeds
+        .filter((m: any) => m && typeof m.key === 'string' && Number(m.count) > 0)
+        .map((m: any) => ({
+          key: String(m.key),
+          speciesId: String(m.speciesId || 'cosmos'),
+          colorVariant: normalizeColorVariant(m.colorVariant),
+          trait: normalizeTrait(m.trait),
+          label: String(m.label || m.key),
+          count: Math.max(1, Math.floor(Number(m.count) || 1)),
+        }))
     : [];
-  const mutantJournal: Record<string, MutantJournalEntry> =
-    p.mutantJournal && typeof p.mutantJournal === 'object' ? { ...p.mutantJournal } : {};
+
+  const mutantJournal: Record<string, MutantJournalEntry> = {};
+  if (p.mutantJournal && typeof p.mutantJournal === 'object') {
+    for (const [mk, mj] of Object.entries<any>(p.mutantJournal)) {
+      if (!mj || typeof mj !== 'object') continue;
+      mutantJournal[mk] = {
+        key: String(mj.key || mk),
+        speciesId: String(mj.speciesId || 'cosmos'),
+        colorVariant: normalizeColorVariant(mj.colorVariant),
+        trait: normalizeTrait(mj.trait),
+        label: String(mj.label || mk),
+        disc: Boolean(mj.disc ?? true),
+        day: Math.max(1, Math.floor(Number(mj.day ?? 1))),
+        count: Math.max(1, Math.floor(Number(mj.count ?? 1))),
+        ...(mj.partnerSpeciesId !== undefined ? { partnerSpeciesId: mj.partnerSpeciesId } : {}),
+        ...(typeof mj.soilPh === 'number' ? { soilPh: mj.soilPh } : {}),
+        ...(Array.isArray(mj.microclimate) ? { microclimate: mj.microclimate.map(String) } : {}),
+      };
+    }
+  }
+
+  const pedigreeJournal: Record<string, PedigreeRecord> = {};
+  if (p.pedigreeJournal && typeof p.pedigreeJournal === 'object') {
+    for (const [pk, pr] of Object.entries<any>(p.pedigreeJournal)) {
+      if (!pr || typeof pr !== 'object') continue;
+      pedigreeJournal[pk] = {
+        key: String(pr.key || pk),
+        kind: pr.kind === 'hybrid' ? 'hybrid' : 'mutant',
+        speciesId: String(pr.speciesId || 'cosmos'),
+        partnerSpeciesId: pr.partnerSpeciesId ? String(pr.partnerSpeciesId) : null,
+        colorVariant: normalizeColorVariant(pr.colorVariant),
+        trait: normalizeTrait(pr.trait),
+        soilPh: clamp(Number(pr.soilPh ?? 6.8), 5.0, 8.0),
+        microclimate: Array.isArray(pr.microclimate) ? pr.microclimate.map(String) : [],
+        discoveredDay: Math.max(1, Math.floor(Number(pr.discoveredDay ?? 1))),
+      };
+    }
+  }
+
+  // Backfill pedigree records for V4/V5 mutantJournal & hybrid discoveries seamlessly
+  for (const [mk, mj] of Object.entries(mutantJournal)) {
+    if (!pedigreeJournal[mk] && mj.disc) {
+      pedigreeJournal[mk] = {
+        key: mk,
+        kind: 'mutant',
+        speciesId: mj.speciesId,
+        partnerSpeciesId: mj.partnerSpeciesId ?? null,
+        colorVariant: mj.colorVariant,
+        trait: mj.trait,
+        soilPh: mj.soilPh ?? 6.8,
+        microclimate: mj.microclimate ?? ['历史存档收录'],
+        discoveredDay: mj.day,
+      };
+    }
+  }
+  for (const hyb of hybrids) {
+    if (!pedigreeJournal[hyb.id]) {
+      const parts = hyb.id.replace(/^hyb_/, '').split('__');
+      pedigreeJournal[hyb.id] = {
+        key: hyb.id,
+        kind: 'hybrid',
+        speciesId: hyb.id,
+        partnerSpeciesId: parts[1] ?? null,
+        colorVariant: 'natural',
+        trait: null,
+        soilPh: 6.6,
+        microclimate: ['历史杂交培育'],
+        discoveredDay: Math.max(1, Math.floor(Number(p.journal?.[hyb.id]?.day ?? 1))),
+      };
+    }
+  }
+
   const seasonShows: SeasonShowRecord[] = Array.isArray(p.seasonShows) ? [...p.seasonShows] : [];
+  const dayNum = Math.max(1, Math.floor(Number(p.day ?? 1)));
+  const mergedStats = {
+    ...freshTemplate.stats,
+    ...(p.stats && typeof p.stats === 'object' ? p.stats : {}),
+  };
+
+  let onboarding: OnboardingState;
+  if (p.onboarding && typeof p.onboarding === 'object') {
+    const validStage: OnboardingStage[] = [
+      'water_bud',
+      'swipe_harvest',
+      'till_and_sow',
+      'complete',
+    ];
+    const st: OnboardingStage = validStage.includes(p.onboarding.stage)
+      ? p.onboarding.stage
+      : 'complete';
+    onboarding = {
+      stage: st,
+      completed: Boolean(p.onboarding.completed || st === 'complete'),
+      ...(p.onboarding.skipped ? { skipped: true } : {}),
+    };
+  } else {
+    // Returning players from V1-V5 saves or progressed games skip onboarding automatically
+    const hasProgress =
+      p.schemaVersion !== SCHEMA_VERSION ||
+      dayNum > 1 ||
+      (mergedStats.harvest || 0) > 0 ||
+      (mergedStats.sow || 0) > 0;
+    onboarding = hasProgress
+      ? { stage: 'complete', completed: true }
+      : { stage: 'water_bud', completed: false };
+  }
+
+  let activeEvent: ManorMicroEvent | null = null;
+  if (p.activeEvent && typeof p.activeEvent === 'object' && Number(p.activeEvent.remainingSec) > 0) {
+    activeEvent = {
+      id: String(p.activeEvent.id || 'mev_restored'),
+      kind:
+        p.activeEvent.kind === 'petal_breeze' || p.activeEvent.kind === 'flower_cart_rush'
+          ? p.activeEvent.kind
+          : 'morning_dew_visitor',
+      title: String(p.activeEvent.title || '庄园微事件'),
+      subtitle: String(p.activeEvent.subtitle || ''),
+      u: clamp(Number(p.activeEvent.u ?? 0.55), 0.05, 0.95),
+      v: clamp(Number(p.activeEvent.v ?? 0.48), 0.05, 0.95),
+      remainingSec: clamp(Number(p.activeEvent.remainingSec ?? 30), 1, 180),
+      rewardCoins: Math.max(0, Math.floor(Number(p.activeEvent.rewardCoins ?? 30))),
+      rewardPetals: Math.max(0, Math.floor(Number(p.activeEvent.rewardPetals ?? 6))),
+      ...(typeof p.activeEvent.rewardCatalyst === 'number'
+        ? { rewardCatalyst: p.activeEvent.rewardCatalyst }
+        : {}),
+      ...(typeof p.activeEvent.targetSpeciesId === 'string'
+        ? { targetSpeciesId: p.activeEvent.targetSpeciesId }
+        : {}),
+    };
+  }
 
   return {
     schemaVersion: SCHEMA_VERSION,
     layoutVer: 4,
-    lastSavedAt: typeof p.lastSavedAt === 'number' && Number.isFinite(p.lastSavedAt) ? p.lastSavedAt : nowMs,
+    lastSavedAt:
+      typeof p.lastSavedAt === 'number' && Number.isFinite(p.lastSavedAt) ? p.lastSavedAt : nowMs,
     dayClockSec:
       typeof p.dayClockSec === 'number' && Number.isFinite(p.dayClockSec)
         ? clamp(p.dayClockSec, 0, DAY_DURATION_SEC)
         : todDefaultClock[tod],
-    day: Math.max(1, Math.floor(Number(p.day ?? 1))),
+    day: dayNum,
     season,
     weather,
     tod,
@@ -488,12 +784,16 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
     seeds,
     harvested,
     harvestedStars,
+    harvestedLots,
     bouquets: Array.isArray(p.bouquets) ? p.bouquets : [],
     orders: Array.isArray(p.orders) && p.orders.length > 0 ? p.orders : freshTemplate.orders,
     quests: Array.isArray(p.quests) && p.quests.length > 0 ? p.quests : freshTemplate.quests,
     hybrids,
-    journal: { ...freshTemplate.journal, ...(p.journal && typeof p.journal === 'object' ? p.journal : {}) },
-    stats: { ...freshTemplate.stats, ...(p.stats && typeof p.stats === 'object' ? p.stats : {}) },
+    journal: {
+      ...freshTemplate.journal,
+      ...(p.journal && typeof p.journal === 'object' ? p.journal : {}),
+    },
+    stats: mergedStats,
     upgrades: {
       blueprints: rawBlueprints,
       toolTier,
@@ -501,12 +801,16 @@ export function migrateSaveData(parsed: unknown, nowMs = Date.now()): GameStateV
     },
     mutantSeeds,
     mutantJournal,
+    pedigreeJournal,
     seasonShows,
     autoAccSec: clamp(Number(p.autoAccSec ?? 0), 0, 120),
+    onboarding,
+    activeEvent,
+    eventCooldownSec: clamp(Number(p.eventCooldownSec ?? 75), 0, 300),
   };
 }
 
-export function validateStateForSave(state: GameStateV5): boolean {
+export function validateStateForSave(state: GameStateV6): boolean {
   return (
     state.schemaVersion === SCHEMA_VERSION &&
     typeof state.res?.coins === 'number' &&
@@ -520,16 +824,24 @@ export function validateStateForSave(state: GameStateV5): boolean {
 export function loadGameState(
   storage: StorageLike,
   nowMs = Date.now(),
-): { state: GameStateV5; migratedFromLegacy: boolean; recoveredCorrupt: boolean } {
+): { state: GameStateV6; migratedFromLegacy: boolean; recoveredCorrupt: boolean } {
   let raw: string | null = null;
   try {
     raw = storage.getItem(SAVE_KEY);
   } catch {
-    return { state: createNewHomesteadState(nowMs), migratedFromLegacy: false, recoveredCorrupt: false };
+    return {
+      state: createNewHomesteadState(nowMs),
+      migratedFromLegacy: false,
+      recoveredCorrupt: false,
+    };
   }
 
   if (!raw) {
-    return { state: createNewHomesteadState(nowMs), migratedFromLegacy: false, recoveredCorrupt: false };
+    return {
+      state: createNewHomesteadState(nowMs),
+      migratedFromLegacy: false,
+      recoveredCorrupt: false,
+    };
   }
 
   try {
@@ -538,7 +850,6 @@ export function loadGameState(
     const migrated = migrateSaveData(parsed, nowMs);
     if (migrated) {
       if (isLegacy) {
-        // Backup raw legacy save safely before overwriting with v5
         try {
           storage.setItem(BACKUP_KEY, raw);
         } catch {
@@ -551,18 +862,21 @@ export function loadGameState(
     // Fall through to corrupt backup
   }
 
-  // Corrupt JSON: preserve raw copy under BACKUP_KEY instead of silently deleting it
   try {
     storage.setItem(BACKUP_KEY, raw);
   } catch {
     // ignore
   }
-  return { state: createNewHomesteadState(nowMs), migratedFromLegacy: false, recoveredCorrupt: true };
+  return {
+    state: createNewHomesteadState(nowMs),
+    migratedFromLegacy: false,
+    recoveredCorrupt: true,
+  };
 }
 
 export function persistGameState(
   storage: StorageLike,
-  state: GameStateV5,
+  state: GameStateV6,
   nowMs = Date.now(),
 ): boolean {
   if (!validateStateForSave(state)) return false;
@@ -577,12 +891,12 @@ export function persistGameState(
 
 export class SaveScheduler {
   private storage: StorageLike;
-  private getState: () => GameStateV5;
+  private getState: () => GameStateV6;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private interval: ReturnType<typeof setInterval> | null = null;
   private dirty = false;
 
-  constructor(storage: StorageLike, getState: () => GameStateV5) {
+  constructor(storage: StorageLike, getState: () => GameStateV6) {
     this.storage = storage;
     this.getState = getState;
   }

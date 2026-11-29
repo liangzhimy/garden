@@ -1,5 +1,9 @@
-// Zero-conflict multi-touch Gesture Arbitration FSM for mobile portrait & desktop
-// Solves the classic 20-60ms two-finger landing race in tool mode (zero accidental sowing/harvesting!)
+// Zero-conflict multi-touch Gesture Arbitration FSM for mobile portrait (390x844) & desktop
+// Features:
+// - Solves the 0-60ms two-finger staggered landing race in tool/boxSelect mode (zero accidental sow/harvest!)
+// - Smooth exponentially damped 48px Viewport Edge Auto-Pan during continuous `brush` and `boxSelect` drags
+
+import { BALANCE } from './balance';
 
 export type GestureMode = 'browse' | 'tool' | 'boxSelect' | 'photo';
 
@@ -30,6 +34,16 @@ export interface GestureCallbacks {
   onBoxUpdate: (rect: BoxRect | null) => void;
   onBoxCommit: (rect: BoxRect) => void;
   onHover?: (x: number, y: number) => void;
+  /**
+   * Fired on frame ticks when pointer is held within `edgeMarginPx` (default 48px) of viewport edges
+   * during `brush` or `boxSelect`. `panWorldPxX > 0` pushes camera right; `panWorldPxY > 0` pushes camera down.
+   */
+  onEdgeAutoPan?: (
+    panWorldPxX: number,
+    panWorldPxY: number,
+    pointerX: number,
+    pointerY: number,
+  ) => void;
 }
 
 interface PointerEntry {
@@ -45,16 +59,34 @@ interface PointerEntry {
 export interface GestureConfig {
   disambiguateMs: number;
   moveThresholdPx: number;
+  /** Higher movement threshold required to promote early inside the 0..60ms two-finger landing window */
+  earlySwipePromotePx: number;
   longPressMs: number;
   pinchDivisor: number;
+  edgeMarginPx: number;
+  edgeMaxSpeedPxPerSec: number;
+  edgeDamping: number;
+  viewportWidth: number;
+  viewportHeight: number;
 }
 
 const DEFAULT_CONFIG: GestureConfig = {
   disambiguateMs: 65,
   moveThresholdPx: 8,
+  earlySwipePromotePx: 18,
   longPressMs: 400,
   pinchDivisor: 240,
+  edgeMarginPx: BALANCE.feel.edgeAutoPanMarginPx,
+  edgeMaxSpeedPxPerSec: BALANCE.feel.edgeAutoPanMaxPxPerSec,
+  edgeDamping: BALANCE.feel.edgeAutoPanDamping,
+  viewportWidth: 390,
+  viewportHeight: 844,
 };
+
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
 
 export class GestureFSM {
   private mode: GestureMode = 'browse';
@@ -72,6 +104,10 @@ export class GestureFSM {
   private lpTimer: ReturnType<typeof setTimeout> | null = null;
   private lpFired = false;
 
+  private edgeVelX = 0;
+  private edgeVelY = 0;
+  private edgeBrushCarryPx = 0;
+
   constructor(callbacks: GestureCallbacks, config?: Partial<GestureConfig>) {
     this.callbacks = callbacks;
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -85,9 +121,15 @@ export class GestureFSM {
     return this.phase;
   }
 
+  public setViewport(width: number, height: number): void {
+    this.config.viewportWidth = Math.max(120, width);
+    this.config.viewportHeight = Math.max(120, height);
+  }
+
   public setMode(next: GestureMode): void {
     this.mode = next;
     this.cancelTimers();
+    this.resetEdgeVelocity();
     if (this.phase === 'boxSelect') {
       this.callbacks.onBoxUpdate(null);
     }
@@ -102,6 +144,7 @@ export class GestureFSM {
 
   public reset(): void {
     this.cancelTimers();
+    this.resetEdgeVelocity();
     if (this.phase === 'boxSelect') this.callbacks.onBoxUpdate(null);
     if (this.phase === 'brush') this.callbacks.onBrushEnd();
     this.pointers.clear();
@@ -116,6 +159,7 @@ export class GestureFSM {
     // 2+ fingers ALWAYS escalate cleanly to 2-finger pan + pinch zoom
     if (this.pointers.size >= 2) {
       this.cancelTimers();
+      this.resetEdgeVelocity();
       // Discard any buffered single-finger tool/box intent -> ZERO accidental sow/harvest!
       this.pendingStart = null;
       if (this.phase === 'brush') {
@@ -129,6 +173,7 @@ export class GestureFSM {
     }
 
     this.lpFired = false;
+    this.resetEdgeVelocity();
 
     // Right or middle mouse button always pans camera (desktop ergonomic shortcut)
     if (btn === 1 || btn === 2) {
@@ -211,7 +256,11 @@ export class GestureFSM {
 
     if (this.phase === 'disambiguating' && this.pendingStart) {
       const elapsed = now - this.pendingStart.downAt;
-      if (moved >= this.config.moveThresholdPx || elapsed >= this.config.disambiguateMs) {
+      const neededMove =
+        elapsed < this.config.disambiguateMs
+          ? this.config.earlySwipePromotePx
+          : this.config.moveThresholdPx;
+      if (moved >= neededMove || elapsed >= this.config.disambiguateMs) {
         this.promotePendingToActive(now);
       } else {
         return;
@@ -230,12 +279,91 @@ export class GestureFSM {
     }
   }
 
+  /**
+   * Per-frame smooth damped Edge Auto-Pan update (48px thumb-ergonomic viewport margin).
+   * Safe to call at 60fps; only pans when a single finger is actively in `brush` or `boxSelect`.
+   */
+  public tickEdgeAutoPan(dtSec: number): { vx: number; vy: number } {
+    if (
+      dtSec <= 0 ||
+      this.pointers.size !== 1 ||
+      (this.phase !== 'brush' && this.phase !== 'boxSelect')
+    ) {
+      this.resetEdgeVelocity();
+      return { vx: 0, vy: 0 };
+    }
+
+    const ptr = this.pointers.values().next().value as PointerEntry | undefined;
+    if (!ptr) {
+      this.resetEdgeVelocity();
+      return { vx: 0, vy: 0 };
+    }
+
+    const margin = Math.max(8, this.config.edgeMarginPx);
+    const vw = this.config.viewportWidth;
+    const vh = this.config.viewportHeight;
+    const maxSpd = this.config.edgeMaxSpeedPxPerSec;
+
+    let targetVx = 0;
+    let targetVy = 0;
+
+    if (ptr.x < margin) {
+      targetVx = -smoothstep01((margin - ptr.x) / margin) * maxSpd;
+    } else if (ptr.x > vw - margin) {
+      targetVx = smoothstep01((ptr.x - (vw - margin)) / margin) * maxSpd;
+    }
+
+    if (ptr.y < margin) {
+      targetVy = -smoothstep01((margin - ptr.y) / margin) * maxSpd;
+    } else if (ptr.y > vh - margin) {
+      targetVy = smoothstep01((ptr.y - (vh - margin)) / margin) * maxSpd;
+    }
+
+    const alpha = 1 - Math.exp(-this.config.edgeDamping * Math.min(0.1, dtSec));
+    this.edgeVelX += (targetVx - this.edgeVelX) * alpha;
+    this.edgeVelY += (targetVy - this.edgeVelY) * alpha;
+
+    if (Math.hypot(this.edgeVelX, this.edgeVelY) < 0.5 && targetVx === 0 && targetVy === 0) {
+      this.edgeVelX = 0;
+      this.edgeVelY = 0;
+      return { vx: 0, vy: 0 };
+    }
+
+    const stepX = this.edgeVelX * dtSec;
+    const stepY = this.edgeVelY * dtSec;
+    if (Math.hypot(stepX, stepY) > 0.02) {
+      this.callbacks.onEdgeAutoPan?.(stepX, stepY, ptr.x, ptr.y);
+      if (this.phase === 'brush') {
+        this.edgeBrushCarryPx += Math.hypot(stepX, stepY);
+        if (this.edgeBrushCarryPx >= 4) {
+          this.edgeBrushCarryPx = 0;
+          this.callbacks.onBrushPoint(ptr.x, ptr.y, false);
+        }
+      } else if (this.phase === 'boxSelect') {
+        // Keep initial world anchor pinned as camera glides!
+        ptr.sx -= stepX;
+        ptr.sy -= stepY;
+        this.callbacks.onBoxUpdate({
+          x1: ptr.sx,
+          y1: ptr.sy,
+          x2: ptr.x,
+          y2: ptr.y,
+        });
+      }
+    }
+
+    return { vx: this.edgeVelX, vy: this.edgeVelY };
+  }
+
   public onPointerUp(id: number, x: number, y: number, now = Date.now()): void {
     const ptr = this.pointers.get(id);
     if (!ptr) return;
 
     this.cancelTimers();
     this.pointers.delete(id);
+    if (this.pointers.size === 0) {
+      this.resetEdgeVelocity();
+    }
 
     if (this.phase === 'pinch') {
       if (this.pointers.size === 0) {
@@ -263,11 +391,11 @@ export class GestureFSM {
       const start = this.pendingStart;
       this.pendingStart = null;
       this.phase = 'idle';
-      if (start) {
+      // Only fire single-tap tool action if micro-drift stayed within tap tolerance
+      if (start && moved < this.config.earlySwipePromotePx) {
         if (this.mode === 'tool') {
           this.callbacks.onToolTap(start.x, start.y);
         } else if (this.mode === 'boxSelect') {
-          // Single tap in boxSelect creates a minimal selection box around tap point
           this.callbacks.onBoxCommit({ x1: x - 4, y1: y - 4, x2: x + 4, y2: y + 4 });
         }
       }
@@ -301,6 +429,7 @@ export class GestureFSM {
     this.cancelTimers();
     this.pointers.delete(id);
     this.pendingStart = null;
+    this.resetEdgeVelocity();
     if (this.phase === 'brush') this.callbacks.onBrushEnd();
     if (this.phase === 'boxSelect') this.callbacks.onBoxUpdate(null);
     if (this.pointers.size === 0) {
@@ -336,6 +465,12 @@ export class GestureFSM {
     this.prevMx = (a.x + b.x) * 0.5;
     this.prevMy = (a.y + b.y) * 0.5;
     this.prevDist = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  private resetEdgeVelocity(): void {
+    this.edgeVelX = 0;
+    this.edgeVelY = 0;
+    this.edgeBrushCarryPx = 0;
   }
 
   private cancelDisambig(): void {

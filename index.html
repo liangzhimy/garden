@@ -455,6 +455,77 @@
       82% { opacity: 1; transform: translateY(0) scale(1); }
       100% { opacity: 0; transform: translateY(-10px) scale(0.96); }
     }
+
+    /* ===== V2.0 THUMB-ARC >= 44x44px ERGONOMICS, COLD OPEN, MICRO-EVENTS & 2.5D WORKBENCH ===== */
+    .cur-pill { min-height: 44px; min-width: 48px; padding: 6px 11px 6px 9px; }
+    .time-pill { min-height: 44px; min-width: 48px; padding: 6px 12px 6px 10px; }
+    .q-toggle { min-height: 44px; }
+    .q-item { min-height: 44px; padding: 6px 2px; }
+    .ctx-b { min-height: 44px; min-width: 50px; display: inline-flex; align-items: center; justify-content: center; padding: 8px 12px; }
+    .xbtn { width: 44px; height: 44px; font-size: 18px; flex-shrink: 0; }
+    .act-b, .rc-btn, .pbtn, .sbtn, .b-ok, .b-cancel, .stab, .tp-b, .more-btn {
+      min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .more-btn { flex-direction: column; }
+
+    .cold-open-bar {
+      margin-top: 7px; padding: 6px 8px 6px 12px; border-radius: 999px;
+      background: linear-gradient(135deg, rgba(32, 42, 26, 0.92), rgba(24, 28, 20, 0.92));
+      border: 1.5px solid rgba(214, 242, 178, 0.72);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      pointer-events: auto; box-shadow: 0 8px 24px rgba(0,0,0,0.36);
+    }
+    .co-txt, .co-step { font-size: 12px; color: #eef8dc; font-weight: 600; line-height: 1.25; }
+    .co-skip {
+      min-height: 44px; min-width: 68px; padding: 0 12px; border-radius: 999px;
+      background: rgba(255,255,255,0.12); border: 1px solid rgba(245,232,198,0.3);
+      font-size: 11px; color: var(--gold); font-weight: 600; white-space: nowrap;
+    }
+
+    .micro-event-pill {
+      margin-top: 7px; min-height: 46px; padding: 6px 12px; border-radius: 16px;
+      background: linear-gradient(135deg, rgba(58, 42, 24, 0.94), rgba(34, 44, 26, 0.94));
+      border: 1.5px solid rgba(250, 218, 138, 0.85);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      pointer-events: auto; width: 100%; text-align: left; font-size: 11.5px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.38), 0 0 18px rgba(248, 214, 130, 0.22);
+    }
+    .mev-claim, .mev-cta {
+      min-height: 36px; padding: 4px 10px; border-radius: 999px; display: inline-flex; align-items: center;
+      background: #7ca458; color: #fff; font-size: 11px; font-weight: 700; white-space: nowrap;
+    }
+
+    .bq-workbench-wrap, .workbench-wrap {
+      position: relative; width: 100%; border-radius: 16px; overflow: hidden;
+      border: 1px solid rgba(242, 224, 176, 0.42);
+      background: #23281e; box-shadow: inset 0 1px 12px rgba(0,0,0,0.45);
+    }
+    #bouquet-workbench {
+      display: block; width: 100%; height: 216px;
+    }
+    .wrap-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .wrap-btn {
+      min-height: 44px; padding: 6px 8px; border-radius: 11px;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.10);
+      font-size: 11px; color: var(--sub); display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 5px;
+    }
+    .wrap-btn.on {
+      border-color: var(--gold-ring); color: #fff; font-weight: 600;
+      background: rgba(234, 210, 156, 0.20);
+    }
+    .wrap-sw {
+      width: 12px; height: 12px; border-radius: 50%; border: 2px solid; flex-shrink: 0;
+    }
+    .clue-card {
+      padding: 9px 11px; border-radius: 13px;
+      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .clue-card.unlocked { border-color: rgba(212, 176, 255, 0.55); background: rgba(164, 128, 214, 0.10); }
+    .clue-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+    .clue-parents { font-size: 10.5px; color: var(--gold); }
+    .clue-hint { font-size: 10.5px; color: var(--sub); line-height: 1.4; }
+    .clue-swatch { width: 11px; height: 11px; border-radius: 50%; display: inline-block; border: 1px solid rgba(255,255,255,0.6); }
   </style>
 </head>
 <body>

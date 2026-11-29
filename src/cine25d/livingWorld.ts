@@ -497,7 +497,8 @@ export class LivingManorController {
       const w = this.smokeWisps[i];
       w.age += dt;
       if (w.age >= w.life) {
-        this.smokeWisps.splice(i, 1);
+        const last = this.smokeWisps.pop()!;
+        if (i < this.smokeWisps.length) this.smokeWisps[i] = last;
         continue;
       }
       const k = w.age / w.life;
@@ -639,7 +640,10 @@ export class LivingManorController {
     for (let i = this.ripples.length - 1; i >= 0; i--) {
       const rp = this.ripples[i];
       rp.age += dt;
-      if (rp.age >= rp.dur) this.ripples.splice(i, 1);
+      if (rp.age >= rp.dur) {
+        const last = this.ripples.pop()!;
+        if (i < this.ripples.length) this.ripples[i] = last;
+      }
     }
 
     // 4. World-space cherry blossom petals
@@ -654,7 +658,8 @@ export class LivingManorController {
       p.spin += p.spinSpd * dt;
       if (p.fallDist >= p.maxFall || p.u > 1.02 || p.v > 1.02) {
         if (p.burst) {
-          this.petals.splice(i, 1);
+          const last = this.petals.pop()!;
+          if (i < this.petals.length) this.petals[i] = last;
         } else {
           Object.assign(p, this.makePetal(false, p.tint));
         }

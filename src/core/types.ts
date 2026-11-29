@@ -1,4 +1,4 @@
-// Pure domain types for 《花屿手记 · Flora Atelier》 V1.1 Headless Core
+// Pure domain types for 《花屿手记 · Flora Atelier》 V2.0 Headless Core (Schema V6)
 
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type Weather = 'sunny' | 'rain';
@@ -45,6 +45,12 @@ export type HarvestMode = 'single' | 'perennial';
 
 export type FlowerPalette = 'warm' | 'cool' | 'pastel' | 'ivory';
 
+/** Spiral Hand-Tied Bouquet structural anatomy role (主花 Focal / 配花 Filler / 叶材 Foliage) */
+export type FloralRole = 'focal' | 'filler' | 'foliage';
+
+/** Artisan wrapping paper & ribbon aesthetics for the 2.5D Floral Atelier Workbench */
+export type WrapStyle = 'kraft_linen' | 'celadon_silk' | 'twilight_velvet';
+
 export type FlowerColorVariant =
   | 'natural'
   | 'frost_blue'
@@ -63,6 +69,9 @@ export interface PendingMutation {
   speciesId: string;
   colorVariant: FlowerColorVariant;
   trait: FlowerTrait | null;
+  partnerSpeciesId?: string | null;
+  soilPh?: number;
+  microclimate?: string[];
 }
 
 export interface MutantSeedEntry {
@@ -83,6 +92,65 @@ export interface MutantJournalEntry {
   disc: boolean;
   day: number;
   count: number;
+  partnerSpeciesId?: string | null;
+  soilPh?: number;
+  microclimate?: string[];
+}
+
+/** V6 Fresh flower warehouse batch preserving full genetic lineage & star tier */
+export interface FlowerLotEntry {
+  key: string;
+  speciesId: string;
+  colorVariant: FlowerColorVariant;
+  trait: FlowerTrait | null;
+  stars: 1 | 2 | 3;
+  count: number;
+}
+
+/** Individual stem recorded inside a crafted 3-stem spiral bouquet */
+export interface BouquetStemSpec {
+  speciesId: string;
+  colorVariant: FlowerColorVariant;
+  trait: FlowerTrait | null;
+  stars: 1 | 2 | 3;
+  floralRole: FloralRole;
+}
+
+/** Recorded or deduced Mendelian breeding pedigree record */
+export interface PedigreeRecord {
+  key: string;
+  kind: 'mutant' | 'hybrid';
+  speciesId: string;
+  partnerSpeciesId: string | null;
+  colorVariant: FlowerColorVariant;
+  trait: FlowerTrait | null;
+  soilPh: number;
+  microclimate: string[];
+  discoveredDay: number;
+}
+
+export type OnboardingStage = 'water_bud' | 'swipe_harvest' | 'till_and_sow' | 'complete';
+
+export interface OnboardingState {
+  stage: OnboardingStage;
+  completed: boolean;
+  skipped?: boolean;
+}
+
+export type ManorMicroEventKind = 'morning_dew_visitor' | 'petal_breeze' | 'flower_cart_rush';
+
+export interface ManorMicroEvent {
+  id: string;
+  kind: ManorMicroEventKind;
+  title: string;
+  subtitle: string;
+  u: number;
+  v: number;
+  remainingSec: number;
+  rewardCoins: number;
+  rewardPetals: number;
+  rewardCatalyst?: number;
+  targetSpeciesId?: string;
 }
 
 export interface PlayerUpgrades {
@@ -150,6 +218,10 @@ export interface SpeciesDef {
   preferredPh: [number, number];
   preferredSeasons?: Season[];
   palette?: FlowerPalette;
+  /** Spiral bouquet structural role */
+  floralRole?: FloralRole;
+  /** Johannes Itten 12-hue pigment wheel angle (0..360) */
+  ittenHue?: number;
   aromatic?: boolean;
   seasonTxt: string;
   /** Seconds to grow from seed (0.0) to full bloom (1.0) at 1.0x ecological rate */
@@ -228,11 +300,15 @@ export interface PlotCell {
   builtRot: number;
   logs: PlotLogEntry[];
 
-  /** P2 Genetic variation & mutation fields */
+  /** Genetic variation & mutation fields */
   colorVariant?: FlowerColorVariant;
   trait?: FlowerTrait | null;
   catalystApplied?: boolean;
   pendingMutation?: PendingMutation | null;
+
+  /** Agronomic crop rotation / monoculture tracking */
+  lastHarvestedSpeciesId?: string | null;
+  monocultureStreak?: number;
 }
 
 export interface ZoneQuadDef {
@@ -276,6 +352,14 @@ export interface PlayerResources {
   exp: number;
 }
 
+export type IttenHarmonyKind =
+  | 'monochrome'
+  | 'analogous'
+  | 'complementary'
+  | 'triadic'
+  | 'lunar_bridge'
+  | 'rustic';
+
 export interface BouquetItem {
   uid: string;
   name: string;
@@ -284,6 +368,11 @@ export interface BouquetItem {
   val: number;
   avgStars?: number;
   themeLabel?: string;
+  stems?: BouquetStemSpec[];
+  wrapStyle?: WrapStyle;
+  harmonyKind?: IttenHarmonyKind;
+  spiralComplete?: boolean;
+  traitBonusTotal?: number;
 }
 
 export interface FloristOrder {
@@ -296,6 +385,9 @@ export interface FloristOrder {
   petals: number;
   exp: number;
   special?: boolean;
+  preferredTrait?: FlowerTrait;
+  preferredColor?: FlowerColorVariant;
+  requireSpiral?: boolean;
 }
 
 export interface WeatherForecastItem {
@@ -333,8 +425,8 @@ export interface JournalEntry {
   best: number;
 }
 
-export interface GameStateV5 {
-  schemaVersion: 5;
+export interface GameStateV6 {
+  schemaVersion: 6;
   layoutVer: 4;
   lastSavedAt: number;
   dayClockSec: number;
@@ -347,10 +439,12 @@ export interface GameStateV5 {
   unlocked: string[];
   plots: Record<string, PlotCell>;
   seeds: Record<string, number>;
-  /** Total harvested flowers per species (kept in sync with harvestedStars) */
+  /** Total harvested flowers per species (kept in sync with harvestedStars & harvestedLots) */
   harvested: Record<string, number>;
   /** Breakdown of harvested flowers by star tier: [1-star, 2-star, 3-star] */
   harvestedStars: Record<string, [number, number, number]>;
+  /** V6 full genetic batch inventory preserving colorVariant + trait + stars */
+  harvestedLots: FlowerLotEntry[];
   bouquets: BouquetItem[];
   orders: FloristOrder[];
   quests: QuestItem[];
@@ -358,13 +452,21 @@ export interface GameStateV5 {
   journal: Record<string, JournalEntry>;
   stats: Record<string, number>;
 
-  /** P1 & P2 persistent progression fields */
+  /** Persistent progression, genetics pedigree, playable cold-open & cozy micro-events */
   upgrades: PlayerUpgrades;
   mutantSeeds: MutantSeedEntry[];
   mutantJournal: Record<string, MutantJournalEntry>;
+  pedigreeJournal: Record<string, PedigreeRecord>;
   seasonShows: SeasonShowRecord[];
   autoAccSec: number;
+  onboarding: OnboardingState;
+  activeEvent: ManorMicroEvent | null;
+  eventCooldownSec: number;
 }
+
+/** Alias kept for seamless backward compatibility across existing modules & tests */
+export type GameState = GameStateV6;
+export type GameStateV5 = GameStateV6;
 
 export type ReclaimSubMode = 'reclaim' | 'clear_only' | 'restore_grass';
 
@@ -382,12 +484,26 @@ export type FxEvent =
   | { kind: 'pollinate'; plotId: string; u: number; v: number }
   | { kind: 'bloom'; plotId: string; u: number; v: number; speciesId: string }
   | { kind: 'seeding'; plotId: string; u: number; v: number; speciesId: string; mutated?: boolean }
-  | { kind: 'harvest_flower'; plotId: string; u: number; v: number; speciesId: string; qty: number; stars: 1 | 2 | 3; ph: number; bonusCoins?: number; traitLabel?: string }
+  | {
+      kind: 'harvest_flower';
+      plotId: string;
+      u: number;
+      v: number;
+      speciesId: string;
+      qty: number;
+      stars: 1 | 2 | 3;
+      ph: number;
+      colorVariant?: FlowerColorVariant;
+      trait?: FlowerTrait | null;
+      bonusCoins?: number;
+      traitLabel?: string;
+    }
   | { kind: 'harvest_seed'; plotId: string; u: number; v: number; speciesId: string; qty: number; mutantLabel?: string; firstDiscovery?: boolean }
   | { kind: 'transplant'; fromPlotId: string; toPlotId: string; u: number; v: number; speciesId: string }
   | { kind: 'build'; plotId: string; u: number; v: number; built: BuiltKind }
   | { kind: 'demolish'; plotId: string; u: number; v: number }
   | { kind: 'honey'; plotId: string; u: number; v: number; coins: number }
+  | { kind: 'micro_event'; u: number; v: number; eventKind: ManorMicroEventKind; coins: number; petals: number }
   | { kind: 'sell'; coins: number }
   | { kind: 'unlock'; zoneId: string }
   | { kind: 'level_up'; level: number };

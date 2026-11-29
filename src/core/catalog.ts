@@ -2,11 +2,13 @@ import { BALANCE } from './balance';
 import type {
   BuildCatalogDef,
   BuiltKind,
+  FloralRole,
   FlowerColorVariant,
   FlowerTrait,
   PlantStage,
   SpeciesDef,
   SunlightBand,
+  WrapStyle,
   ZoneDef,
 } from './types';
 
@@ -104,21 +106,153 @@ export const DEFAULT_BLUEPRINTS: BuiltKind[] = [
   'lantern',
 ];
 
+export const FLORAL_ROLE_LABELS: Record<FloralRole, string> = {
+  focal: '主花 Focal',
+  filler: '配花 Filler',
+  foliage: '叶材 Foliage',
+};
+
+export interface WrapStyleDef {
+  id: WrapStyle;
+  name: string;
+  paperBack: string;
+  paperFront: string;
+  paperFold: string;
+  ribbon: string;
+  ribbonHighlight: string;
+  seal: string;
+  desc: string;
+}
+
+export const WRAP_STYLE_DEFS: Record<WrapStyle, WrapStyleDef> = {
+  kraft_linen: {
+    id: 'kraft_linen',
+    name: '原木牛皮·亚麻结',
+    paperBack: '#c8ab82',
+    paperFront: '#dfc49d',
+    paperFold: '#b39268',
+    ribbon: '#8c6d4e',
+    ribbonHighlight: '#e8d5b7',
+    seal: '#b85a44',
+    desc: '质朴温暖的手揉牛皮纸与天然亚麻双耳结，衬托田园本真色泽。',
+  },
+  celadon_silk: {
+    id: 'celadon_silk',
+    name: '天青云宣·真丝带',
+    paperBack: '#9cb3a8',
+    paperFront: '#bfd3c9',
+    paperFold: '#7f988c',
+    ribbon: '#f2e4c8',
+    ribbonHighlight: '#ffffff',
+    seal: '#c9a654',
+    desc: '温润如玉的宋韵天青宣纸配香槟真丝垂带，极宜冷调与月影花材。',
+  },
+  twilight_velvet: {
+    id: 'twilight_velvet',
+    name: '暮紫丝绒·金绶带',
+    paperBack: '#4a3b59',
+    paperFront: '#645078',
+    paperFold: '#382b45',
+    ribbon: '#d9b262',
+    ribbonHighlight: '#fff0be',
+    seal: '#e8c468',
+    desc: '高定沙龙级深紫丝绒礼纸与织金绶带，令稀有变异花冠熠熠生辉。',
+  },
+};
+
 export interface ColorVariantDef {
   id: FlowerColorVariant;
   name: string;
+  /** Legacy metadata label; never used on Canvas ctx.filter! */
   filter: string;
   glow: string;
+  swatch: string;
   priceMult: number;
+  /** Johannes Itten 12-hue wheel angle (null = inherit species hue or achromatic bridge) */
+  ittenHue: number | null;
+  isAchromatic?: boolean;
+  /** Target corolla hue in degrees (0..360) for OKLab/HSL leaf-preserving recolor */
+  targetHueDeg: number;
+  /** Target chroma scale for offscreen corolla recoloring */
+  chromaScale: number;
+  /** Subtle lightness lift (-0.2..+0.2) */
+  lightnessShift: number;
 }
 
 export const COLOR_VARIANT_DEFS: Record<FlowerColorVariant, ColorVariantDef> = {
-  natural: { id: 'natural', name: '原色', filter: 'none', glow: 'rgba(255,244,200,0.4)', priceMult: 1.0 },
-  frost_blue: { id: 'frost_blue', name: '冰雾蓝', filter: 'hue-rotate(175deg) saturate(1.18) brightness(1.04)', glow: 'rgba(146,214,255,0.65)', priceMult: 1.35 },
-  sunset_gold: { id: 'sunset_gold', name: '落霞金', filter: 'hue-rotate(24deg) saturate(1.32) brightness(1.06)', glow: 'rgba(255,212,118,0.72)', priceMult: 1.40 },
-  twilight_violet: { id: 'twilight_violet', name: '暮光紫', filter: 'hue-rotate(255deg) saturate(1.22) brightness(1.02)', glow: 'rgba(206,162,255,0.68)', priceMult: 1.45 },
-  blush_sakura: { id: 'blush_sakura', name: '绯樱粉', filter: 'hue-rotate(-22deg) saturate(1.25) brightness(1.06)', glow: 'rgba(255,186,212,0.68)', priceMult: 1.35 },
-  lunar_white: { id: 'lunar_white', name: '月影白', filter: 'saturate(0.28) brightness(1.18)', glow: 'rgba(242,248,255,0.75)', priceMult: 1.50 },
+  natural: {
+    id: 'natural',
+    name: '原色',
+    filter: 'none',
+    glow: 'rgba(255,244,200,0.4)',
+    swatch: '#f4dfaa',
+    priceMult: 1.0,
+    ittenHue: null,
+    targetHueDeg: 0,
+    chromaScale: 1.0,
+    lightnessShift: 0,
+  },
+  frost_blue: {
+    id: 'frost_blue',
+    name: '冰雾蓝',
+    filter: 'none',
+    glow: 'rgba(146,214,255,0.65)',
+    swatch: '#7ec8f8',
+    priceMult: 1.35,
+    ittenHue: 204,
+    targetHueDeg: 204,
+    chromaScale: 1.18,
+    lightnessShift: 0.03,
+  },
+  sunset_gold: {
+    id: 'sunset_gold',
+    name: '落霞金',
+    filter: 'none',
+    glow: 'rgba(255,212,118,0.72)',
+    swatch: '#f7b955',
+    priceMult: 1.40,
+    ittenHue: 40,
+    targetHueDeg: 40,
+    chromaScale: 1.28,
+    lightnessShift: 0.04,
+  },
+  twilight_violet: {
+    id: 'twilight_violet',
+    name: '暮光紫',
+    filter: 'none',
+    glow: 'rgba(206,162,255,0.68)',
+    swatch: '#b983f6',
+    priceMult: 1.45,
+    ittenHue: 278,
+    targetHueDeg: 278,
+    chromaScale: 1.22,
+    lightnessShift: 0.01,
+  },
+  blush_sakura: {
+    id: 'blush_sakura',
+    name: '绯樱粉',
+    filter: 'none',
+    glow: 'rgba(255,186,212,0.68)',
+    swatch: '#f89cc0',
+    priceMult: 1.35,
+    ittenHue: 342,
+    targetHueDeg: 342,
+    chromaScale: 1.22,
+    lightnessShift: 0.04,
+  },
+  lunar_white: {
+    id: 'lunar_white',
+    name: '月影白',
+    filter: 'none',
+    glow: 'rgba(242,248,255,0.75)',
+    swatch: '#eef4ff',
+    priceMult: 1.50,
+    ittenHue: null,
+    isAchromatic: true,
+    targetHueDeg: 220,
+    chromaScale: 0.16,
+    lightnessShift: 0.14,
+  },
 };
 
 export const MUTABLE_COLORS: readonly FlowerColorVariant[] = [
@@ -147,7 +281,7 @@ export const FLOWER_TRAIT_DEFS: Record<FlowerTrait, FlowerTraitDef> = {
     priceMult: 1.4,
     extraYield: 0,
     bouquetBonus: 4,
-    desc: '花瓣凝结微光晨露，采收享额外溢价。',
+    desc: '花瓣凝结微光晨露，采收与花束均享清透溢价。',
   },
   nocturnal_glow: {
     id: 'nocturnal_glow',
@@ -156,7 +290,7 @@ export const FLOWER_TRAIT_DEFS: Record<FlowerTrait, FlowerTraitDef> = {
     priceMult: 1.6,
     extraYield: 0,
     bouquetBonus: 8,
-    desc: '暮色灯夜下散发柔美荧光，珍藏级高价花材。',
+    desc: '暮色灯夜下散发柔美荧光，珍藏级高定花材。',
   },
   twin_bloom: {
     id: 'twin_bloom',
@@ -174,7 +308,7 @@ export const FLOWER_TRAIT_DEFS: Record<FlowerTrait, FlowerTraitDef> = {
     priceMult: 1.25,
     extraYield: 0,
     bouquetBonus: 15,
-    desc: '香气馥郁清幽，包扎花束大幅提升契合度。',
+    desc: '香气馥郁清幽，包扎花束与花展评审大幅提升契合度。',
   },
 };
 
@@ -193,6 +327,15 @@ export function makeMutantKey(
   return `${speciesId}__${colorVariant}__${trait ?? 'plain'}`;
 }
 
+export function makeFlowerLotKey(
+  speciesId: string,
+  colorVariant: FlowerColorVariant,
+  trait: FlowerTrait | null,
+  stars: 1 | 2 | 3,
+): string {
+  return `${speciesId}__${colorVariant}__${trait ?? 'plain'}__s${stars}`;
+}
+
 export function formatMutantLabel(
   speciesName: string,
   colorVariant: FlowerColorVariant,
@@ -204,7 +347,20 @@ export function formatMutantLabel(
   return [c, t, shortSp].filter(Boolean).join('·');
 }
 
-/** Data-driven botanical species catalog with medium-pace 2–5 min growth curves, distinct seasons, palettes & personalities */
+export function formatFlowerLotLabel(
+  speciesName: string,
+  colorVariant: FlowerColorVariant,
+  trait: FlowerTrait | null,
+  stars: 1 | 2 | 3,
+): string {
+  const base =
+    colorVariant !== 'natural' || trait
+      ? formatMutantLabel(speciesName, colorVariant, trait)
+      : speciesName;
+  return `${base} ${'★'.repeat(stars)}`;
+}
+
+/** Data-driven botanical species catalog with Sakurai #245 sharpened strengths/weaknesses, Spiral Roles & Itten Hues */
 export const BASE_SPECIES: SpeciesDef[] = [
   {
     id: 'cosmos',
@@ -215,9 +371,11 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [45, 82],
     preferredPh: [6.2, 7.3],
-    preferredSeasons: ['spring', 'summer', 'autumn'],
+    preferredSeasons: ['spring', 'autumn'],
     palette: 'pastel',
-    seasonTxt: '春夏秋（速生起盘）',
+    floralRole: 'filler',
+    ittenHue: 332,
+    seasonTxt: '春秋当令（速生配花）',
     dur: 120,
     bloomToSeedSec: 150,
     fertilityCost: 10,
@@ -228,7 +386,7 @@ export const BASE_SPECIES: SpeciesDef[] = [
     sellPrice: 36,
     rarity: 1,
     budHueDeg: -8,
-    desc: '轻盈迅捷的 2 分钟速生花，开荒回本主力，极易出 3★ 晨露佳品。',
+    desc: '轻盈迅捷的 2 分钟速生配花（Filler），开荒回本快，极适合螺旋花束过渡层。',
   },
   {
     id: 'lavender',
@@ -241,19 +399,21 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredPh: [6.5, 7.6],
     preferredSeasons: ['spring', 'summer'],
     palette: 'cool',
+    floralRole: 'foliage',
+    ittenHue: 272,
     aromatic: true,
-    seasonTxt: '春夏（耐旱复花）',
-    dur: 210,
+    seasonTxt: '春夏（耐旱叶穗）',
+    dur: 215,
     bloomToSeedSec: 200,
     fertilityCost: 12,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: 20,
-    sellPrice: 44,
+    seedPrice: 24,
+    sellPrice: 46,
     rarity: 1,
     budHueDeg: 255,
-    desc: '耐旱多年生芳香花穗，采收后保留根株半时复花，自带花艺香氛加成。',
+    desc: '耐旱银绿芳香花穗（Foliage），三茬复花，赋予手绑花束立体香气骨架。',
   },
   {
     id: 'sunflower',
@@ -266,18 +426,20 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredPh: [6.0, 7.4],
     preferredSeasons: ['summer', 'autumn'],
     palette: 'warm',
-    seasonTxt: '夏秋（重肥高产）',
-    dur: 220,
+    floralRole: 'focal',
+    ittenHue: 46,
+    seasonTxt: '夏秋（重肥主花）',
+    dur: 185,
     bloomToSeedSec: 190,
-    fertilityCost: 20,
+    fertilityCost: 22,
     harvestMode: 'single',
     baseFlowerYield: 1,
     seedHarvestYield: [3, 4],
-    seedPrice: 22,
-    sellPrice: 58,
+    seedPrice: 20,
+    sellPrice: 68,
     rarity: 1,
     budHueDeg: 38,
-    desc: '喜强光重肥，结种期种子丰产；搭橡木堆肥箱可保持连作高产。',
+    desc: '喜强光重肥的琥珀金主花（Focal），耗肥高但单枝溢价丰厚，与冷蓝花材构成经典伊顿补色。',
   },
   {
     id: 'tulip',
@@ -288,20 +450,22 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [52, 85],
     preferredPh: [6.2, 7.2],
-    preferredSeasons: ['spring'],
+    preferredSeasons: ['spring', 'winter'],
     palette: 'warm',
-    seasonTxt: '春季当令（温室反季暴利）',
-    dur: 140,
+    floralRole: 'filler',
+    ittenHue: 8,
+    seasonTxt: '冬春球根（冷凉催花）',
+    dur: 150,
     bloomToSeedSec: 160,
-    fertilityCost: 14,
+    fertilityCost: 15,
     harvestMode: 'single',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: 24,
-    sellPrice: 62,
+    seedPrice: 22,
+    sellPrice: 60,
     rarity: 2,
     budHueDeg: 14,
-    desc: '春季生长极快且利润率出色；反季移入玻璃温室培育享 1.35× 稀缺溢价。',
+    desc: '经冬春冷凉春化绽放的丝滑杯状配花（Filler），反季移入温室培育更享丰产。',
   },
   {
     id: 'rose',
@@ -312,21 +476,23 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'full',
     preferredMoisture: [55, 88],
     preferredPh: [6.0, 7.0],
-    preferredSeasons: ['spring', 'summer', 'autumn'],
+    preferredSeasons: ['spring', 'autumn'],
     palette: 'pastel',
+    floralRole: 'focal',
+    ittenHue: 20,
     aromatic: true,
-    seasonTxt: '三季复花（花架双倍产）',
-    dur: 260,
+    seasonTxt: '春秋盛放（花架双倍产）',
+    dur: 280,
     bloomToSeedSec: 240,
-    fertilityCost: 16,
+    fertilityCost: 18,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: 32,
+    seedPrice: 36,
     sellPrice: 74,
     rarity: 2,
     budHueDeg: 4,
-    desc: '古典重瓣香氛灌木，配「月季花架」可享双倍花量产出。',
+    desc: '春秋两季最盛的古典重瓣香氛主花（Focal），配「月季花架」可享双倍花量产出。',
   },
   {
     id: 'hydrangea',
@@ -339,18 +505,20 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredPh: [5.4, 7.5],
     preferredSeasons: ['summer'],
     palette: 'cool',
-    seasonTxt: '夏季（pH 蓝粉变色）',
-    dur: 240,
+    floralRole: 'focal',
+    ittenHue: 215,
+    seasonTxt: '盛夏当令（pH 蓝粉变色）',
+    dur: 245,
     bloomToSeedSec: 220,
-    fertilityCost: 15,
+    fertilityCost: 17,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: 30,
-    sellPrice: 72,
+    seedPrice: 34,
+    sellPrice: 70,
     rarity: 2,
     budHueDeg: 205,
-    desc: '微酸土呈雾蓝、微碱土呈暮粉；木质花箱可定色，月季花架享双倍产。',
+    desc: '团簇饱满的夏季半日照主花（Focal）：微酸土呈雾蓝、微碱土呈暮粉，是冰雾蓝变异核心亲本。',
   },
   {
     id: 'anemone',
@@ -363,18 +531,20 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredPh: [6.2, 7.2],
     preferredSeasons: ['autumn', 'winter'],
     palette: 'ivory',
-    seasonTxt: '秋冬珍品（耐寒高价）',
-    dur: 310,
+    floralRole: 'focal',
+    ittenHue: 245,
+    seasonTxt: '秋冬珍品（耐寒主花）',
+    dur: 255,
     bloomToSeedSec: 260,
     fertilityCost: 18,
     harvestMode: 'single',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: 40,
-    sellPrice: 102,
+    seedPrice: 36,
+    sellPrice: 98,
     rarity: 3,
     budHueDeg: 225,
-    desc: '越冷越挺拔的秋冬高价主角花材，搭配暖阳系花材可扎出撞色典藏束。',
+    desc: '越冷越挺拔的秋冬耐寒主花（Focal），墨蓝花蕊搭配暖金花材可扎出伊顿补色典藏束。',
   },
   {
     id: 'lily',
@@ -385,21 +555,23 @@ export const BASE_SPECIES: SpeciesDef[] = [
     preferredSun: 'shade',
     preferredMoisture: [65, 95],
     preferredPh: [5.6, 6.8],
-    preferredSeasons: ['spring', 'autumn'],
+    preferredSeasons: ['spring', 'winter'],
     palette: 'ivory',
+    floralRole: 'foliage',
+    ittenHue: 132,
     aromatic: true,
-    seasonTxt: '春秋林荫（微酸芳香）',
-    dur: 340,
+    seasonTxt: '冬春林荫（阔叶垂铃）',
+    dur: 345,
     bloomToSeedSec: 280,
-    fertilityCost: 20,
+    fertilityCost: 21,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: 48,
-    sellPrice: 118,
+    seedPrice: 52,
+    sellPrice: 96,
     rarity: 3,
     budHueDeg: 92,
-    desc: '樱树林荫微酸土的精灵香花，高星与花艺香氛评分极佳。',
+    desc: '苛求散射光与微酸湿土的林荫叶材香花（Foliage），阔叶垂铃令螺旋花束灵动通透。',
   },
 ];
 
@@ -760,29 +932,79 @@ export function speciesSpriteKey(
   return pool[idx];
 }
 
+export const NAMED_HYBRID_RECIPES: Record<
+  string,
+  {
+    parents: [string, string];
+    name: string;
+    latin: string;
+    price: number;
+    role: FloralRole;
+    ittenHue: number;
+    desc: string;
+    clue: string;
+  }
+> = {
+  hydrangea__rose: {
+    parents: ['hydrangea', 'rose'],
+    name: '星雾绯红绣球',
+    latin: "Hydrangea × 'Starlight Mist'",
+    price: 178,
+    role: 'focal',
+    ittenHue: 318,
+    desc: '绣球球形与月季绯粉渐层交融，暖阳下宛如落霞星雾。',
+    clue: '将夏季团簇灌木与古典三季香氛灌木置入育种台授粉融合。',
+  },
+  rose__sunflower: {
+    parents: ['rose', 'sunflower'],
+    name: '落日琥珀月季',
+    latin: "Rosa × 'Amber Sunset'",
+    price: 152,
+    role: 'focal',
+    ittenHue: 34,
+    desc: '向日葵琥珀金光融入古典月季花瓣，温润沉静。',
+    clue: '令重瓣香氛灌木吸纳盛夏喜光金盘花材的暖阳色泽。',
+  },
+  lavender__lily: {
+    parents: ['lavender', 'lily'],
+    name: '月影银铃穗',
+    latin: "Lavandula × 'Lunar Bell'",
+    price: 192,
+    role: 'foliage',
+    ittenHue: 232,
+    desc: '银白铃状小花缀满花穗，柔和散发晚风香气。',
+    clue: '结合向阳耐旱银紫花穗与林荫微酸阔叶垂铃，凝练双倍芳香骨架。',
+  },
+  anemone__tulip: {
+    parents: ['anemone', 'tulip'],
+    name: '琉璃霜冠银莲',
+    latin: "Anemone × 'Frost Goblet'",
+    price: 168,
+    role: 'filler',
+    ittenHue: 292,
+    desc: '郁金香丝滑杯盏包裹墨蕊银莲，兼具春寒与秋霜清透质感。',
+    clue: '将初春杯状球根与耐寒墨蕊球根跨季杂交，塑造高定过渡配花。',
+  },
+};
+
+function circularMeanHue(h1: number, h2: number): number {
+  const r1 = (h1 * Math.PI) / 180;
+  const r2 = (h2 * Math.PI) / 180;
+  const x = Math.cos(r1) + Math.cos(r2);
+  const y = Math.sin(r1) + Math.sin(r2);
+  if (Math.hypot(x, y) < 1e-4) return (h1 + 90) % 360;
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
 export function makeHybridSpecies(a: SpeciesDef, b: SpeciesDef): SpeciesDef {
   const key = [a.id, b.id].sort().join('__');
-  const named: Record<string, { name: string; latin: string; price: number; desc: string }> = {
-    hydrangea__rose: {
-      name: '星雾绯红绣球',
-      latin: "Hydrangea × 'Starlight Mist'",
-      price: 178,
-      desc: '绣球球形与月季绯粉渐层交融，暖阳下宛如落霞星雾。',
-    },
-    rose__sunflower: {
-      name: '落日琥珀月季',
-      latin: "Rosa × 'Amber Sunset'",
-      price: 152,
-      desc: '向日葵琥珀金光融入古典月季花瓣，温润沉静。',
-    },
-    lavender__lily: {
-      name: '月影银铃穗',
-      latin: "Lavandula × 'Lunar Bell'",
-      price: 192,
-      desc: '银白铃状小花缀满花穗，柔和散发晚风香气。',
-    },
-  };
-  const n = named[key];
+  const combinedSeasons = Array.from(
+    new Set([...(a.preferredSeasons ?? []), ...(b.preferredSeasons ?? [])]),
+  );
+  const balancedDur = Math.max(195, Math.round((a.dur + b.dur) * 0.88));
+  const balancedSeedSec = Math.max(175, Math.round((a.bloomToSeedSec + b.bloomToSeedSec) * 0.82));
+  const inheritedAromatic = Boolean(a.aromatic || b.aromatic);
+  const n = NAMED_HYBRID_RECIPES[key];
   if (n) {
     return {
       id: `hyb_${key}`,
@@ -793,21 +1015,32 @@ export function makeHybridSpecies(a: SpeciesDef, b: SpeciesDef): SpeciesDef {
       preferredSun: a.preferredSun,
       preferredMoisture: [52, 88],
       preferredPh: [6.0, 7.2],
-      seasonTxt: '多季常开',
-      dur: 30,
-      bloomToSeedSec: 36,
-      fertilityCost: 16,
+      preferredSeasons: combinedSeasons.length > 0 ? combinedSeasons : undefined,
+      palette: a.palette ?? b.palette ?? 'pastel',
+      floralRole: n.role,
+      ittenHue: n.ittenHue,
+      aromatic: inheritedAromatic,
+      seasonTxt: '多季杂交（高肥珍品）',
+      dur: balancedDur,
+      bloomToSeedSec: balancedSeedSec,
+      fertilityCost: 24,
       harvestMode: 'perennial',
       baseFlowerYield: 1,
       seedHarvestYield: [2, 3],
-      seedPrice: Math.round(n.price * 0.45),
+      seedPrice: Math.round(n.price * 0.52),
       sellPrice: n.price,
       rarity: 4,
       desc: n.desc,
       isHybrid: true,
     };
   }
-  const price = Math.round((a.sellPrice + b.sellPrice) * 1.15);
+  const price = Math.round((a.sellPrice + b.sellPrice) * 1.08);
+  const role: FloralRole =
+    a.floralRole === 'foliage' || b.floralRole === 'foliage'
+      ? 'foliage'
+      : a.floralRole === 'filler' && b.floralRole === 'filler'
+        ? 'filler'
+        : 'focal';
   return {
     id: `hyb_${key}`,
     name: `${a.name.slice(0, 2)}雾影${b.name.slice(-2)}`,
@@ -817,17 +1050,22 @@ export function makeHybridSpecies(a: SpeciesDef, b: SpeciesDef): SpeciesDef {
     preferredSun: a.preferredSun,
     preferredMoisture: [50, 86],
     preferredPh: [6.0, 7.2],
-    seasonTxt: '多季杂交',
-    dur: 28,
-    bloomToSeedSec: 34,
-    fertilityCost: 15,
+    preferredSeasons: combinedSeasons.length > 0 ? combinedSeasons : undefined,
+    palette: a.palette ?? b.palette ?? 'pastel',
+    floralRole: role,
+    ittenHue: Math.round(circularMeanHue(a.ittenHue ?? 20, b.ittenHue ?? 220)),
+    aromatic: inheritedAromatic,
+    seasonTxt: '多季杂交（高肥珍品）',
+    dur: balancedDur,
+    bloomToSeedSec: balancedSeedSec,
+    fertilityCost: 22,
     harvestMode: 'perennial',
     baseFlowerYield: 1,
     seedHarvestYield: [2, 3],
-    seedPrice: Math.round(price * 0.45),
+    seedPrice: Math.round(price * 0.52),
     sellPrice: price,
     rarity: 3,
-    desc: `由「${a.name}」与「${b.name}」杂交培育的限定双色新品。`,
+    desc: `由「${a.name}」与「${b.name}」孟德尔杂交培育的限定双色新品。`,
     isHybrid: true,
   };
 }

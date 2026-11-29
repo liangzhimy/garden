@@ -1,25 +1,29 @@
 import { BALANCE } from './balance';
 import {
-  ALL_TRAITS,
   BASE_SPECIES,
   BUILD_CATALOG,
   FLOWER_TRAIT_DEFS,
   formatMutantLabel,
   getZoneDef,
   hash2,
+  makeFlowerLotKey,
   makeMutantKey,
-  MUTABLE_COLORS,
   PLANT_STAGE_LABELS,
   sunlightToBand,
   ZONES,
 } from './catalog';
+import { mixHashU01, rollMendelianFieldMutation } from './genetics';
 import type {
   ActionResult,
   BatchActionKind,
   BatchActionResult,
   BuiltKind,
+  FlowerColorVariant,
+  FlowerTrait,
   FxEvent,
   GameStateV5,
+  ManorMicroEvent,
+  ManorMicroEventKind,
   OfflineReport,
   PendingMutation,
   PlantStage,
@@ -64,6 +68,7 @@ export interface NearbyFacilitiesInfo {
   hasBeehive: boolean;
   hasLantern: boolean;
   adjacentDifferentBlooms: PlotCell[];
+  adjacentMutantBlooms: PlotCell[];
 }
 
 /** O(9) grid lookup for 3x3 automation facility coverage and 4-neighbor cross-breeding blooms */
@@ -73,6 +78,7 @@ export function getNearbyFacilities(state: GameStateV5, plot: PlotCell): NearbyF
   let hasBeehive = false;
   let hasLantern = false;
   const adjacentDifferentBlooms: PlotCell[] = [];
+  const adjacentMutantBlooms: PlotCell[] = [];
 
   for (let dr = -1; dr <= 1; dr++) {
     for (let dc = -1; dc <= 1; dc++) {
@@ -87,14 +93,25 @@ export function getNearbyFacilities(state: GameStateV5, plot: PlotCell): NearbyF
         Math.abs(dr) + Math.abs(dc) === 1 &&
         nb.speciesId &&
         plot.speciesId &&
-        nb.speciesId !== plot.speciesId &&
         (nb.plantStage === 'blooming' || nb.plantStage === 'seeding')
       ) {
-        adjacentDifferentBlooms.push(nb);
+        if (nb.speciesId !== plot.speciesId) {
+          adjacentDifferentBlooms.push(nb);
+        }
+        if ((nb.colorVariant && nb.colorVariant !== 'natural') || nb.trait) {
+          adjacentMutantBlooms.push(nb);
+        }
       }
     }
   }
-  return { hasSprinkler, hasComposter, hasBeehive, hasLantern, adjacentDifferentBlooms };
+  return {
+    hasSprinkler,
+    hasComposter,
+    hasBeehive,
+    hasLantern,
+    adjacentDifferentBlooms,
+    adjacentMutantBlooms,
+  };
 }
 
 export function isSpeciesInSeason(state: GameStateV5, sp: SpeciesDef): boolean {
@@ -246,7 +263,17 @@ export function computePlotEcology(
   } else if (inSeason) {
     seasonFactor = BALANCE.seasons.inSeasonGrowthMult;
   } else {
-    seasonFactor = state.season === 'winter' ? 0.72 : BALANCE.seasons.offSeasonOutdoorMult;
+    seasonFactor = state.season === 'winter' ? 0.70 : BALANCE.seasons.offSeasonOutdoorMult;
+  }
+
+  // Agronomic crop rotation bonus vs continuous monoculture soil fatigue (Sakurai #245)
+  let rotationFactor = 1.0;
+  if (plot.lastHarvestedSpeciesId) {
+    if (plot.lastHarvestedSpeciesId !== sp.id) {
+      rotationFactor = BALANCE.seasons.rotationGrowthBonus;
+    } else if ((plot.monocultureStreak || 0) >= BALANCE.seasons.monocultureThreshold) {
+      rotationFactor = BALANCE.seasons.monocultureGrowthMult;
+    }
   }
 
   const rawRate =
@@ -257,7 +284,8 @@ export function computePlotEcology(
     zoneFactor *
     bedFactor *
     fertBoost *
-    seasonFactor;
+    seasonFactor *
+    rotationFactor;
   const totalRate = Math.max(0.30, Math.min(2.85, rawRate));
 
   return {
@@ -281,12 +309,75 @@ function appendLog(plot: PlotCell, day: number, text: string): void {
   plot.logs = [...plot.logs.slice(-6), { day, text }];
 }
 
+/** Deposit harvested fresh flowers into V6 genetic lot inventory while syncing aggregate maps */
+export function depositFlowerLot(
+  state: GameStateV5,
+  speciesId: string,
+  colorVariant: FlowerColorVariant,
+  trait: FlowerTrait | null,
+  stars: 1 | 2 | 3,
+  qty: number,
+): void {
+  if (qty <= 0) return;
+  state.harvested[speciesId] = (state.harvested[speciesId] || 0) + qty;
+  if (!state.harvestedStars[speciesId]) state.harvestedStars[speciesId] = [0, 0, 0];
+  state.harvestedStars[speciesId][stars - 1] += qty;
+
+  if (!Array.isArray(state.harvestedLots)) state.harvestedLots = [];
+  const key = makeFlowerLotKey(speciesId, colorVariant, trait, stars);
+  const existing = state.harvestedLots.find((l) => l.key === key);
+  if (existing) {
+    existing.count += qty;
+  } else {
+    state.harvestedLots.push({
+      key,
+      speciesId,
+      colorVariant,
+      trait,
+      stars,
+      count: qty,
+    });
+  }
+}
+
+/** One-click skip for Playable Cold Open (Sakurai #178: always skippable without friction) */
+export function skipOnboarding(state: GameStateV5): ActionResult {
+  state.onboarding = { stage: 'complete', completed: true, skipped: true };
+  return { ok: true, message: '已展开全部庄园功能台', fx: [] };
+}
+
+function advanceOnboardingProgress(
+  state: GameStateV5,
+  kind: 'water' | 'harvest' | 'till_or_sow',
+): void {
+  if (!state.onboarding || state.onboarding.completed) return;
+  if (kind === 'water' && state.onboarding.stage === 'water_bud') {
+    state.onboarding.stage = 'swipe_harvest';
+  } else if (
+    kind === 'harvest' &&
+    (state.onboarding.stage === 'water_bud' || state.onboarding.stage === 'swipe_harvest') &&
+    (state.stats.harvest || 0) >= 2
+  ) {
+    state.onboarding.stage = 'till_and_sow';
+  } else if (
+    kind === 'till_or_sow' &&
+    (state.onboarding.stage === 'till_and_sow' ||
+      (state.stats.sow || 0) + (state.stats.till || 0) >= 2)
+  ) {
+    state.onboarding.stage = 'complete';
+    state.onboarding.completed = true;
+  }
+}
+
 function recomputeStars(plot: PlotCell, state?: GameStateV5): void {
   let score = plot.careScore;
   if (plot.fert) score += 16;
   if (plot.pruned) score += 18;
   if (plot.built === 'bed_stone') score += BALANCE.automation.stoneBedCareBonus;
   if (plot.zoneId === 'zone_gh_yard' || plot.zoneId === 'zone_gh') score += 10;
+  if (plot.lastHarvestedSpeciesId && plot.speciesId && plot.lastHarvestedSpeciesId !== plot.speciesId) {
+    score += BALANCE.seasons.rotationCareBonus;
+  }
   if (state) {
     const tier = state.upgrades?.toolTier ?? 1;
     if (tier >= 2) score += 8;
@@ -363,6 +454,7 @@ export function tillPlot(state: GameStateV5, plotId: string): ActionResult {
   p.fertility = Math.max(p.fertility, 74);
   appendLog(p, state.day, '翻耕整地，形成疏松透气耕垄。');
   state.stats.till = (state.stats.till || 0) + 1;
+  advanceOnboardingProgress(state, 'till_or_sow');
   fx.push({ kind: 'till', plotId: p.id, u: p.u, v: p.v });
   levelUps.push(...addExp(state, 8, fx));
   return {
@@ -450,6 +542,7 @@ export function sowPlot(state: GameStateV5, plotId: string, speciesId: string): 
   }
 
   state.stats.sow = (state.stats.sow || 0) + 1;
+  advanceOnboardingProgress(state, 'till_or_sow');
   const fx: FxEvent[] = [{ kind: 'sow', plotId: p.id, u: p.u, v: p.v, speciesId }];
   const levelUps = addExp(state, 6, fx);
   return {
@@ -504,6 +597,7 @@ export function sowMutantSeed(state: GameStateV5, plotId: string, mutantKey: str
   appendLog(p, state.day, `播下稀有变异种「${entry.label}」！`);
 
   state.stats.sow = (state.stats.sow || 0) + 1;
+  advanceOnboardingProgress(state, 'till_or_sow');
   const fx: FxEvent[] = [{ kind: 'sow', plotId: p.id, u: p.u, v: p.v, speciesId: entry.speciesId }];
   const levelUps = addExp(state, 10, fx);
   return {
@@ -525,14 +619,30 @@ export function waterPlot(state: GameStateV5, plotId: string): ActionResult {
   if (p.moisture >= 96) {
     return { ok: false, message: '土壤已十分湿润', fx: [] };
   }
+  const wasColdOpenBud =
+    state.onboarding &&
+    !state.onboarding.completed &&
+    state.onboarding.stage === 'water_bud' &&
+    p.id === 'bed_center_3_2' &&
+    p.plantStage === 'budding' &&
+    p.prog >= 0.90;
+
   p.moisture = 100;
+  const fx: FxEvent[] = [{ kind: 'water', plotId: p.id, u: p.u, v: p.v }];
   if (p.speciesId) {
     p.health = Math.min(100, p.health + 8);
     p.careScore = Math.min(100, p.careScore + 8);
-    recomputeStars(p, state);
-    appendLog(p, state.day, '细心浇水，泥土润泽深沉。');
+    if (wasColdOpenBud) {
+      p.prog = 1.0;
+      p.plantStage = 'blooming';
+      recomputeStars(p, state);
+      appendLog(p, state.day, '清泉润泽，含苞花穗应声绽放！');
+      fx.push({ kind: 'bloom', plotId: p.id, u: p.u, v: p.v, speciesId: p.speciesId });
+    } else {
+      recomputeStars(p, state);
+      appendLog(p, state.day, '细心浇水，泥土润泽深沉。');
+    }
   }
-  const fx: FxEvent[] = [{ kind: 'water', plotId: p.id, u: p.u, v: p.v }];
 
   // Tool Tier 3 (黄金花匠套): splash hydrates orthogonal tilled neighbors!
   let splashed = 0;
@@ -550,10 +660,15 @@ export function waterPlot(state: GameStateV5, plotId: string): ActionResult {
   }
 
   state.stats.water = (state.stats.water || 0) + 1;
+  advanceOnboardingProgress(state, 'water');
   const levelUps = addExp(state, 3, fx);
   return {
     ok: true,
-    message: splashed > 0 ? `黄金洒水完成，并润泽邻近 ${splashed} 格土壤` : '浇水完成，土壤已充分湿润',
+    message: wasColdOpenBud
+      ? '清泉润泽！首株花苞欢欣盛放，单指滑过花丛即可连收'
+      : splashed > 0
+        ? `黄金洒水完成，并润泽邻近 ${splashed} 格土壤`
+        : '浇水完成，土壤已充分湿润',
     fx,
     levelUps,
   };
@@ -724,11 +839,18 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
   const stars = p.stars;
 
   // Differentiated bed_stone: halves harvest soil fertility depletion!
-  const fertCost =
+  const nextStreak = p.lastHarvestedSpeciesId === sp.id ? (p.monocultureStreak || 0) + 1 : 1;
+  const monoExtra =
+    nextStreak >= BALANCE.seasons.monocultureThreshold
+      ? BALANCE.seasons.monocultureExtraFertCost
+      : 0;
+  const baseFertCost =
     p.built === 'bed_stone'
       ? Math.round(sp.fertilityCost * BALANCE.automation.stoneBedFertilityCostMult)
       : sp.fertilityCost;
-  p.fertility = Math.max(10, Math.round(p.fertility - fertCost));
+  p.fertility = Math.max(10, Math.round(p.fertility - baseFertCost - monoExtra));
+  p.lastHarvestedSpeciesId = sp.id;
+  p.monocultureStreak = nextStreak;
 
   let message = '';
   let extraExp = 0;
@@ -770,11 +892,28 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
           disc: true,
           day: state.day,
           count: mQty,
+          partnerSpeciesId: pendingMut.partnerSpeciesId ?? null,
+          soilPh: pendingMut.soilPh ?? prevPh,
+          microclimate: pendingMut.microclimate ?? [],
         };
         state.res.petals += BALANCE.genetics.firstDiscoveryPetals;
         extraExp += BALANCE.genetics.firstDiscoveryExp;
       } else {
         state.mutantJournal[mKey].count += mQty;
+      }
+      if (!state.pedigreeJournal) state.pedigreeJournal = {};
+      if (!state.pedigreeJournal[mKey]) {
+        state.pedigreeJournal[mKey] = {
+          key: mKey,
+          kind: 'mutant',
+          speciesId: mSp.id,
+          partnerSpeciesId: pendingMut.partnerSpeciesId ?? null,
+          colorVariant: pendingMut.colorVariant,
+          trait: pendingMut.trait,
+          soilPh: pendingMut.soilPh ?? prevPh,
+          microclimate: pendingMut.microclimate ?? [],
+          discoveredDay: state.day,
+        };
       }
       state.stats.mutate = (state.stats.mutate || 0) + 1;
       state.stats.breed = (state.stats.breed || 0) + 1;
@@ -806,9 +945,8 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
     const offSeasonGhBonus = zone?.gh && !isSpeciesInSeason(state, sp) ? 1 : 0;
     const qty = baseYield + (stars === 3 ? 1 : 0) + traitExtra + offSeasonGhBonus;
 
-    state.harvested[sp.id] = (state.harvested[sp.id] || 0) + qty;
-    if (!state.harvestedStars[sp.id]) state.harvestedStars[sp.id] = [0, 0, 0];
-    state.harvestedStars[sp.id][stars - 1] += qty;
+    // Deposit full genetic lineage (colorVariant + trait + stars) into V6 warehouse!
+    depositFlowerLot(state, sp.id, prevColor, prevTrait, stars, qty);
 
     let bonusSeedTxt = '';
     if (p.poll) {
@@ -837,25 +975,33 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
       qty,
       stars,
       ph: prevPh,
+      colorVariant: prevColor,
+      trait: prevTrait,
       traitLabel,
     });
     const ghTxt = offSeasonGhBonus > 0 ? '（温室反季+1）' : '';
-    message = `采收 ${sp.name} ×${qty}（${'★'.repeat(stars)}）${ghTxt}已入花篮${bonusSeedTxt}${petalBonusTxt}`;
+    const displayName =
+      prevColor !== 'natural' || prevTrait
+        ? formatMutantLabel(sp.name, prevColor, prevTrait)
+        : sp.name;
+    message = `采收 ${displayName} ×${qty}（${'★'.repeat(stars)}）${ghTxt}已入花篮${bonusSeedTxt}${petalBonusTxt}`;
   }
 
-  // Post-harvest plant lifecycle transition based on species harvestMode
-  if (sp.harvestMode === 'perennial') {
+  // Post-harvest plant lifecycle transition:
+  // Perennials enjoy 3 full blooming flushes per planting (`nextStreak < 3`), then naturally clear
+  // the bed (returning +1 division cutting) so seasonal crop rotation & soil rest take place!
+  if (sp.harvestMode === 'perennial' && nextStreak < 3) {
     p.plantStage = 'growing';
-    p.prog = 0.44;
+    p.prog = 0.32;
     p.bloomElapsedSec = 0;
     p.fert = false;
     p.pruned = false;
     p.poll = false;
     p.catalystApplied = false;
     p.pendingMutation = null;
-    p.careScore = 58;
+    p.careScore = 56;
     p.stars = 1;
-    appendLog(p, state.day, '多年生植株保留根茎，进入下一轮复花生长。');
+    appendLog(p, state.day, `多年生植株保留根茎，进入第 ${nextStreak + 1}/3 茬复花生长。`);
   } else {
     p.speciesId = null;
     p.plantStage = null;
@@ -874,6 +1020,7 @@ export function harvestPlot(state: GameStateV5, plotId: string): ActionResult {
   }
 
   state.stats.harvest = (state.stats.harvest || 0) + 1;
+  advanceOnboardingProgress(state, 'harvest');
   const levelUps = addExp(state, 14 + stars * 4 + extraExp, fx);
   return { ok: true, message, fx, levelUps };
 }
@@ -1112,51 +1259,141 @@ function clockToTod(dayClockSec: number): TimeOfDay {
   return 'evening';
 }
 
-/** Roll a deterministic field cross-breeding mutation when a pollinated bloom enters seeding */
-function rollFieldMutation(
+/** Roll a deterministic Mendelian field cross-breeding mutation when a pollinated bloom enters seeding */
+export function rollFieldMutation(
   state: GameStateV5,
   plot: PlotCell,
   sp: SpeciesDef,
   nearby: NearbyFacilitiesInfo,
 ): PendingMutation | null {
-  if (!plot.poll) return null;
-  const hasPartner = nearby.adjacentDifferentBlooms.length > 0;
-  if (!hasPartner && !plot.catalystApplied && !nearby.hasBeehive && !nearby.hasLantern) {
-    return null;
+  const todayForecast = predictDayWeather(state.day);
+  return rollMendelianFieldMutation(state, plot, sp, nearby, todayForecast.isButterflyDay);
+}
+
+const MICRO_EVENT_KINDS: readonly ManorMicroEventKind[] = [
+  'morning_dew_visitor',
+  'petal_breeze',
+  'flower_cart_rush',
+];
+
+/** Spawn a non-destructive, delight-only cozy manor micro-event */
+export function spawnManorMicroEvent(
+  state: GameStateV5,
+  forceKind?: ManorMicroEventKind,
+): ManorMicroEvent {
+  const idx =
+    Math.floor(mixHashU01(state.day * 13, (state.stats.event || 0) + 7, 19, 31) * 3) % 3;
+  const kind = forceKind ?? MICRO_EVENT_KINDS[idx];
+  const openPlots = Object.values(state.plots).filter((p) => isZoneUnlocked(state, p.zoneId));
+  const bloomingPlots = openPlots.filter((p) => p.plantStage === 'blooming' || p.plantStage === 'budding');
+  const pool = bloomingPlots.length > 0 ? bloomingPlots : openPlots;
+  const anchor =
+    pool[Math.floor(mixHashU01(state.day, pool.length, idx + 3, 59) * pool.length) % Math.max(1, pool.length)];
+  const u = anchor ? anchor.u : 0.56;
+  const v = anchor ? anchor.v : 0.48;
+
+  let ev: ManorMicroEvent;
+  if (kind === 'morning_dew_visitor') {
+    ev = {
+      id: `mev_${state.day}_${(state.stats.event || 0) + 1}`,
+      kind,
+      title: '✨ 晨露访客 · 翠羽花灵',
+      subtitle: '轻触花田翠鸟，润泽周遭花畦并获基因催化露与花瓣',
+      u,
+      v,
+      remainingSec: BALANCE.microEvents.durationSec,
+      rewardCoins: 24,
+      rewardPetals: BALANCE.microEvents.dewVisitorPetals,
+      rewardCatalyst: 1,
+    };
+  } else if (kind === 'petal_breeze') {
+    ev = {
+      id: `mev_${state.day}_${(state.stats.event || 0) + 1}`,
+      kind,
+      title: '🌸 花瓣阵风 · 暖谷花吹雪',
+      subtitle: '轻触漫天樱瓣旋风，收集飘落珍藏花瓣与暖阳金币',
+      u,
+      v,
+      remainingSec: BALANCE.microEvents.durationSec,
+      rewardCoins: BALANCE.microEvents.petalBreezeCoins,
+      rewardPetals: BALANCE.microEvents.petalBreezePetals,
+    };
+  } else {
+    const seasonalPool = BASE_SPECIES.filter((s) => isSpeciesInSeason(state, s));
+    const pickSp =
+      seasonalPool[Math.floor(mixHashU01(state.day + 5, 11, 23, 73) * seasonalPool.length) % Math.max(1, seasonalPool.length)] ??
+      BASE_SPECIES[0];
+    ev = {
+      id: `mev_${state.day}_${(state.stats.event || 0) + 1}`,
+      kind: 'flower_cart_rush',
+      title: '🚲 限时花车急单 · 驿站礼访',
+      subtitle: `花礼马车驻足庭前，互动即赠急单赏金与当季「${pickSp.name.slice(-3)}」花种`,
+      u,
+      v,
+      remainingSec: BALANCE.microEvents.durationSec,
+      rewardCoins: Math.round(pickSp.sellPrice * BALANCE.microEvents.cartRushMult),
+      rewardPetals: BALANCE.microEvents.cartRushPetals,
+      targetSpeciesId: pickSp.id,
+    };
+  }
+  state.activeEvent = ev;
+  return ev;
+}
+
+/** Interact with active cozy manor micro-event for instant petals/dew/coins reward */
+export function claimManorMicroEvent(state: GameStateV5): ActionResult {
+  const ev = state.activeEvent;
+  if (!ev) {
+    return { ok: false, message: '当前暂无庄园微事件', fx: [] };
+  }
+  state.activeEvent = null;
+  state.eventCooldownSec = 0;
+  state.stats.event = (state.stats.event || 0) + 1;
+
+  let coins = ev.rewardCoins;
+  const petals = ev.rewardPetals;
+  let extraTxt = '';
+
+  if (ev.kind === 'morning_dew_visitor') {
+    state.res.catalyst = (state.res.catalyst || 0) + (ev.rewardCatalyst || 1);
+    // Gently hydrate nearby planted plots without harming anything
+    for (const p of Object.values(state.plots)) {
+      if (isZoneUnlocked(state, p.zoneId) && Math.hypot(p.u - ev.u, p.v - ev.v) < 0.12) {
+        if (p.soilState !== 'wilderness') {
+          p.moisture = Math.min(100, p.moisture + 30);
+          if (p.speciesId) p.careScore = Math.min(100, p.careScore + 6);
+        }
+      }
+    }
+    extraTxt = ' +1催化露（周遭花畦已润泽）';
+  } else if (ev.kind === 'petal_breeze') {
+    for (const p of Object.values(state.plots)) {
+      if (isZoneUnlocked(state, p.zoneId) && p.speciesId && p.plantStage && p.plantStage !== 'blooming' && p.plantStage !== 'seeding') {
+        p.prog = Math.min(0.99, p.prog + 0.08);
+      }
+    }
+    extraTxt = '（暖风轻拂全园生长提速）';
+  } else if (ev.kind === 'flower_cart_rush') {
+    const sid = ev.targetSpeciesId || 'cosmos';
+    const hasStock = (state.harvested[sid] || 0) > 0;
+    if (!hasStock) {
+      coins = BALANCE.microEvents.cartGiftCoins;
+    }
+    state.seeds[sid] = (state.seeds[sid] || 0) + 2;
+    extraTxt = hasStock ? '（现货品鉴双倍赏金 +2当季种）' : ' +2当季花种';
   }
 
-  const todayForecast = predictDayWeather(state.day);
-  let chance: number = BALANCE.genetics.baseFieldMutationChance;
-  if (hasPartner) chance += 0.12;
-  if (nearby.hasBeehive) chance += BALANCE.automation.beehiveMutationBonus;
-  if (nearby.hasLantern) chance += BALANCE.automation.lanternMutationBonus;
-  if (todayForecast.isButterflyDay) chance += BALANCE.genetics.butterflyDayBonus;
-  if (plot.catalystApplied) chance += BALANCE.genetics.catalystBonus;
-  chance = Math.min(BALANCE.genetics.maxMutationChance, chance);
-
-  const roll = hash2(
-    plot.r * 13 + state.day * 7 + (state.stats.harvest || 0),
-    plot.c * 17 + (state.stats.mutate || 0) * 5 + 3,
-    53,
-  );
-  if (roll >= chance) return null;
-
-  const colorIdx =
-    Math.floor(hash2(plot.r + state.day, plot.c + sp.dur, 71) * MUTABLE_COLORS.length) %
-    MUTABLE_COLORS.length;
-  const colorVariant = MUTABLE_COLORS[colorIdx];
-
-  const traitRoll = hash2(plot.c * 11 + state.day, plot.r * 19 + 7, 89);
-  const guaranteeTrait = Boolean(plot.catalystApplied || nearby.hasLantern);
-  const trait =
-    guaranteeTrait || traitRoll < 0.65
-      ? ALL_TRAITS[Math.floor(hash2(state.day + plot.r, plot.c + 31, 97) * ALL_TRAITS.length) % ALL_TRAITS.length]
-      : null;
-
+  state.res.coins += coins;
+  state.res.petals += petals;
+  const fx: FxEvent[] = [
+    { kind: 'micro_event', u: ev.u, v: ev.v, eventKind: ev.kind, coins, petals },
+  ];
+  const levelUps = addExp(state, 20, fx);
   return {
-    speciesId: sp.id,
-    colorVariant,
-    trait,
+    ok: true,
+    message: `${ev.title}：+${coins}金 +${petals}瓣${extraTxt}`,
+    fx,
+    levelUps,
   };
 }
 
@@ -1165,6 +1402,21 @@ export function tickSimulation(state: GameStateV5, dtSec: number): FxEvent[] {
   if (dtSec <= 0) return [];
   const step = dtSec * state.scale;
   const fx: FxEvent[] = [];
+
+  // Cozy non-destructive manor micro-event lifecycle
+  if (state.activeEvent) {
+    state.activeEvent.remainingSec -= dtSec;
+    if (state.activeEvent.remainingSec <= 0) {
+      state.activeEvent = null;
+      state.eventCooldownSec = 0;
+    }
+  } else {
+    state.eventCooldownSec = (state.eventCooldownSec || 0) + step;
+    if (state.eventCooldownSec >= BALANCE.microEvents.spawnIntervalSec) {
+      state.eventCooldownSec = 0;
+      spawnManorMicroEvent(state);
+    }
+  }
 
   // Advance continuous day clock -> auto TOD & day/season rollover
   state.dayClockSec += step;
